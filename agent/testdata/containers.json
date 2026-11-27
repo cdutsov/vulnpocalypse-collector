@@ -1,0 +1,38 @@
+[
+ {
+  "Name": "/web",
+  "Image": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+  "Config": {"Image": "nginx:1.27.2", "User": ""},
+  "HostConfig": {"Privileged": false, "NetworkMode": "bridge", "PidMode": "", "CapAdd": null, "UsernsMode": ""},
+  "Mounts": [{"Type": "bind", "Source": "/srv/www", "Destination": "/usr/share/nginx/html"}],
+  "NetworkSettings": {"Ports": {
+   "80/tcp": [{"HostIp": "0.0.0.0", "HostPort": "80"}, {"HostIp": "::", "HostPort": "80"}],
+   "9000/tcp": [{"HostIp": "127.0.0.1", "HostPort": "8080"}],
+   "443/tcp": null
+  }}
+ },
+ {
+  "Name": "/exporter",
+  "Image": "sha256:2222222222222222222222222222222222222222222222222222222222222222",
+  "Config": {"Image": "prom/node-exporter:v1.12.1", "User": "nobody"},
+  "HostConfig": {"Privileged": false, "NetworkMode": "host", "PidMode": "host", "CapAdd": null},
+  "Mounts": [{"Type": "bind", "Source": "/", "Destination": "/host"}],
+  "NetworkSettings": {"Ports": {}}
+ },
+ {
+  "Name": "/tool",
+  "Image": "sha256:3333333333333333333333333333333333333333333333333333333333333333",
+  "Config": {"Image": "example/tool:1.2", "User": "0:0"},
+  "HostConfig": {"Privileged": true, "NetworkMode": "bridge", "PidMode": "host", "CapAdd": ["CAP_SYS_ADMIN", "NET_RAW"]},
+  "Mounts": [{"Type": "volume", "Source": "/var/lib/docker/volumes/x/_data", "Destination": "/data"}],
+  "NetworkSettings": {"Ports": {}}
+ },
+ {
+  "Name": "/portainer",
+  "Image": "sha256:4444444444444444444444444444444444444444444444444444444444444444",
+  "Config": {"Image": "portainer/portainer-ce:2.21.4", "User": ""},
+  "HostConfig": {"Privileged": false, "NetworkMode": "bridge", "PidMode": "", "CapAdd": null, "UsernsMode": ""},
+  "Mounts": [{"Type": "bind", "Source": "/var/run/docker.sock", "Destination": "/var/run/docker.sock"}],
+  "NetworkSettings": {"Ports": {"9443/tcp": [{"HostIp": "203.0.113.7", "HostPort": "9443"}]}}
+ }
+]

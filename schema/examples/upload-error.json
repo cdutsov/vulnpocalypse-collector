@@ -1,0 +1,9 @@
+{
+  "error": "invalid_report",
+  "message": "The report does not match the schema.",
+  "url": "https://vulnpocalypse.example/docs/payload",
+  "problems": [
+    "/server/name: longer than 100 characters",
+    "/checks/3/status: not one of pass, warn, fail, unknown, skip"
+  ]
+}

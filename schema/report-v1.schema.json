@@ -1,0 +1,146 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "https://vulnpocalypse.invalid/schema/report-v1.json",
+ "title": "Vulnpocalypse agent report, version 1",
+ "description": "What the agent sends once a day. Unknown fields are ignored by the server, so a newer agent can add fields; removing or changing a field needs report-v2. Limits: 20 MB gzip, 150 MB JSON, 100 sboms, 2000 checks.",
+ "type": "object",
+ "required": ["schema", "agent", "server", "collected_at", "host", "sboms", "checks"],
+ "properties": {
+  "schema": {"const": "vulnpocalypse.report/v1"},
+  "agent": {
+   "type": "object",
+   "required": ["version", "mode"],
+   "properties": {
+    "version": {"type": "string", "maxLength": 40},
+    "mode": {"enum": ["docker", "binary", "ci"]},
+    "trivy_version": {"type": "string", "maxLength": 40}
+   }
+  },
+  "server": {
+   "type": "object",
+   "required": ["id", "name"],
+   "properties": {
+    "id": {"type": "string", "format": "uuid", "description": "Random UUID made at install time, /etc/vulnpocalypse/server-id"},
+    "name": {"type": "string", "minLength": 1, "maxLength": 100, "description": "Name the customer chose. Without one, install.sh sets server- and 6 random hex digits, and the agent the first 6 characters of the id; the host name is sent only when the customer chooses it"}
+   }
+  },
+  "collected_at": {"type": "string", "format": "date-time"},
+  "host": {
+   "type": "object",
+   "required": ["os", "kernel", "arch"],
+   "properties": {
+    "os": {
+     "type": "object",
+     "required": ["id", "version_id"],
+     "properties": {
+      "id": {"type": "string", "maxLength": 40, "description": "ID from os-release (debian, ubuntu, rocky, alpine, amzn, ...)"},
+      "version_id": {"type": "string", "maxLength": 40},
+      "pretty_name": {"type": "string", "maxLength": 200},
+      "id_like": {"type": "string", "maxLength": 100}
+     }
+    },
+    "kernel": {
+     "type": "object",
+     "required": ["running"],
+     "properties": {
+      "running": {"type": "string", "maxLength": 120},
+      "installed_latest": {"type": "string", "maxLength": 120},
+      "reboot_required": {"type": "boolean"},
+      "reboot_reason": {"type": "string", "maxLength": 300}
+     }
+    },
+    "arch": {"type": "string", "maxLength": 20},
+    "virtualization": {"type": "string", "maxLength": 40},
+    "uptime_seconds": {"type": "integer", "minimum": 0},
+    "package_manager": {"enum": ["apt", "dnf", "yum", "apk", "zypper", "other"]}
+   }
+  },
+  "sboms": {
+   "type": "array",
+   "maxItems": 100,
+   "items": {
+    "type": "object",
+    "required": ["kind", "target", "format", "sbom"],
+    "properties": {
+     "kind": {"enum": ["host", "image", "path"]},
+     "target": {"type": "string", "maxLength": 500, "description": "host, the image reference, or the path"},
+     "image": {
+      "type": "object",
+      "properties": {
+       "ref": {"type": "string", "maxLength": 500},
+       "id": {"type": "string", "maxLength": 100},
+       "repo_digests": {"type": "array", "items": {"type": "string", "maxLength": 300}, "maxItems": 20},
+       "created": {"type": "string", "maxLength": 40},
+       "containers": {"type": "array", "items": {"type": "string", "maxLength": 200}, "maxItems": 200}
+      }
+     },
+     "format": {"const": "cyclonedx-json"},
+     "sbom": {"type": "object", "description": "Minimised CycloneDX 1.5/1.6 document (components with type, name, version, purl and the aquasecurity:trivy:* properties). Application components (a lockfile, a binary, a Java archive) carry the file name only, not the path"},
+     "error": {"type": "string", "maxLength": 1000, "description": "Set when this place does not have a package list this time (Trivy missing, docker info or docker save failed, the image step did not finish); sbom is then empty. The place is still listed, so its earlier findings stay"}
+    }
+   }
+  },
+  "checks": {
+   "type": "array",
+   "maxItems": 2000,
+   "items": {
+    "type": "object",
+    "required": ["id", "status"],
+    "properties": {
+     "id": {"type": "string", "pattern": "^[a-z0-9_]+\\.[a-z0-9_]+$", "maxLength": 80},
+     "status": {"enum": ["pass", "warn", "fail", "unknown", "skip"]},
+     "evidence": {"type": "string", "maxLength": 500, "description": "One short line: the directive, the value or the reason. Never secrets or file contents beyond the matched line."},
+     "subject": {"type": "string", "maxLength": 200, "description": "What the result is about when a check gives one result per thing (a container name, a file)"},
+     "details": {"type": "object"}
+    }
+   }
+  },
+  "listening": {
+   "type": "array",
+   "maxItems": 2000,
+   "items": {
+    "type": "object",
+    "required": ["proto", "address", "port"],
+    "properties": {
+     "proto": {"enum": ["tcp", "udp", "tcp6", "udp6"]},
+     "address": {"type": "string", "maxLength": 60, "description": "0.0.0.0 or :: for every address; a specific address is sent as its kind (ipv4-public, ipv4-private, ipv6-public, ipv6-private, ipv6-link-local, ...), never as the IP address"},
+     "port": {"type": "integer", "minimum": 0, "maximum": 65535},
+     "process": {"type": "string", "maxLength": 100, "description": "Process name only, never arguments"}
+    }
+   }
+  },
+  "containers": {
+   "type": "array",
+   "maxItems": 1000,
+   "items": {
+    "type": "object",
+    "required": ["name", "image"],
+    "properties": {
+     "name": {"type": "string", "maxLength": 200},
+     "image": {"type": "string", "maxLength": 500},
+     "image_id": {"type": "string", "maxLength": 100},
+     "privileged": {"type": "boolean"},
+     "docker_socket": {"type": "boolean"},
+     "host_network": {"type": "boolean"},
+     "host_pid": {"type": "boolean"},
+     "user": {"type": "string", "maxLength": 100},
+     "cap_add": {"type": "array", "items": {"type": "string", "maxLength": 40}, "maxItems": 50},
+     "published": {
+      "type": "array",
+      "maxItems": 200,
+      "items": {
+       "type": "object",
+       "properties": {
+        "host_ip": {"type": "string", "maxLength": 60, "description": "0.0.0.0, ::, 127.0.0.1, ::1, or the kind of a specific address as in listening.address"},
+        "host_port": {"type": "integer"},
+        "container_port": {"type": "integer"},
+        "proto": {"type": "string", "maxLength": 10}
+       }
+      }
+     }
+    }
+   }
+  },
+  "errors": {"type": "array", "maxItems": 200, "items": {"type": "string", "maxLength": 1000}}
+ }
+}

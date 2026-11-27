@@ -1,0 +1,12 @@
+{
+  "id": 12,
+  "server": {
+    "id": 5,
+    "uuid": "6f1d2c3a-8b7e-4f50-9a21-0c4d5e6f7a8b",
+    "name": "web-1"
+  },
+  "dashboard_url": "https://vulnpocalypse.example/dashboard/servers/5",
+  "warnings": [
+    "unknown check id custom.thing (kept, shown without a catalog entry)"
+  ]
+}

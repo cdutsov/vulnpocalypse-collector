@@ -1,0 +1,44 @@
+{
+ "schema": "vulnpocalypse.report/v1",
+ "agent": {"version": "0.1.0", "mode": "docker", "trivy_version": "0.75.0"},
+ "server": {"id": "6f1d2c3a-8b7e-4f50-9a21-0c4d5e6f7a8b", "name": "web-1"},
+ "collected_at": "2026-11-26T05:30:00Z",
+ "host": {
+  "os": {"id": "debian", "version_id": "12", "pretty_name": "Debian GNU/Linux 12 (bookworm)"},
+  "kernel": {"running": "6.1.0-25-amd64", "installed_latest": "6.1.0-28-amd64", "reboot_required": true, "reboot_reason": "kernel 6.1.0-28-amd64 is installed, 6.1.0-25-amd64 is running"},
+  "arch": "amd64",
+  "virtualization": "kvm",
+  "uptime_seconds": 1209600,
+  "package_manager": "apt"
+ },
+ "sboms": [
+  {
+   "kind": "host",
+   "target": "host",
+   "format": "cyclonedx-json",
+   "sbom": {
+    "bomFormat": "CycloneDX",
+    "specVersion": "1.6",
+    "metadata": {"component": {"type": "operating-system", "name": "debian", "version": "12.7"}},
+    "components": [
+     {"type": "operating-system", "name": "debian", "version": "12.7", "bom-ref": "os"},
+     {"type": "library", "name": "openssh-server", "version": "1:9.2p1-2+deb12u2", "purl": "pkg:deb/debian/openssh-server@1:9.2p1-2+deb12u2?arch=amd64&distro=debian-12.7",
+      "properties": [{"name": "aquasecurity:trivy:SrcName", "value": "openssh"}, {"name": "aquasecurity:trivy:SrcVersion", "value": "1:9.2p1-2+deb12u2"}, {"name": "aquasecurity:trivy:PkgType", "value": "debian"}]}
+    ]
+   }
+  }
+ ],
+ "checks": [
+  {"id": "ssh.password_auth", "status": "fail", "evidence": "PasswordAuthentication yes (/etc/ssh/sshd_config.d/50-cloud-init.conf)"},
+  {"id": "host.reboot_required", "status": "fail", "evidence": "kernel 6.1.0-28-amd64 is installed, 6.1.0-25-amd64 is running"},
+  {"id": "docker.public_ports", "status": "warn", "subject": "web", "evidence": "0.0.0.0:8080->80/tcp"}
+ ],
+ "listening": [
+  {"proto": "tcp", "address": "0.0.0.0", "port": 22, "process": "sshd"},
+  {"proto": "tcp", "address": "0.0.0.0", "port": 8080, "process": "docker-proxy"}
+ ],
+ "containers": [
+  {"name": "web", "image": "nginx:1.27.2", "privileged": false, "docker_socket": false, "host_network": false, "host_pid": false, "user": "", "published": [{"host_ip": "0.0.0.0", "host_port": 8080, "container_port": 80, "proto": "tcp"}]}
+ ],
+ "errors": []
+}

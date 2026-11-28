@@ -1,6 +1,6 @@
 {
  "schema": "vulnpocalypse.report/v1",
- "agent": {"version": "0.1.0", "mode": "docker", "trivy_version": "0.75.0"},
+ "collector": {"version": "0.1.0", "mode": "docker", "trivy_version": "0.75.0"},
  "server": {"id": "6f1d2c3a-8b7e-4f50-9a21-0c4d5e6f7a8b", "name": "web-1"},
  "collected_at": "2026-11-26T05:30:00Z",
  "host": {

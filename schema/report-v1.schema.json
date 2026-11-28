@@ -1,14 +1,15 @@
 {
  "$schema": "https://json-schema.org/draft/2020-12/schema",
  "$id": "https://vulnpocalypse.invalid/schema/report-v1.json",
- "title": "Vulnpocalypse agent report, version 1",
- "description": "What the agent sends once a day. Unknown fields are ignored by the server, so a newer agent can add fields; removing or changing a field needs report-v2. Limits: 20 MB gzip, 150 MB JSON, 100 sboms, 2000 checks.",
+ "title": "Vulnpocalypse collector report, version 1",
+ "description": "What the collector sends once a day. Unknown fields are ignored by the server, so a newer collector can add fields; removing or changing a field needs report-v2. Limits: 20 MB gzip, 150 MB JSON, 100 sboms, 2000 checks.",
  "type": "object",
- "required": ["schema", "agent", "server", "collected_at", "host", "sboms", "checks"],
+ "required": ["schema", "collector", "server", "collected_at", "host", "sboms", "checks"],
  "properties": {
   "schema": {"const": "vulnpocalypse.report/v1"},
-  "agent": {
+  "collector": {
    "type": "object",
+   "description": "Collectors before 0.3.0 send this object as agent; the server reads agent as collector.",
    "required": ["version", "mode"],
    "properties": {
     "version": {"type": "string", "maxLength": 40},
@@ -21,7 +22,7 @@
    "required": ["id", "name"],
    "properties": {
     "id": {"type": "string", "format": "uuid", "description": "Random UUID made at install time, /etc/vulnpocalypse/server-id"},
-    "name": {"type": "string", "minLength": 1, "maxLength": 100, "description": "Name the customer chose. Without one, install.sh sets server- and 6 random hex digits, and the agent the first 6 characters of the id; the host name is sent only when the customer chooses it"}
+    "name": {"type": "string", "minLength": 1, "maxLength": 100, "description": "Name the customer chose. Without one, install.sh sets server- and 6 random hex digits, and the collector the first 6 characters of the id; the host name is sent only when the customer chooses it"}
    }
   },
   "collected_at": {"type": "string", "format": "date-time"},

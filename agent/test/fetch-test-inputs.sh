@@ -14,10 +14,10 @@ mkdir -p "$DL"
 for img in ubuntu:noble-20261110 rockylinux/rockylinux:9.9.20261112.0 $ROCKY8; do
 	docker image inspect "$img" >/dev/null 2>&1 || docker pull -q "$img"
 done
-tgz=trivy_0.75.0_Linux-64bit.tar.gz
+tgz=trivy_0.76.2_Linux-64bit.tar.gz
 want=$(sed -n 's/^TRIVY_SHA256_amd64=//p' install.sh)
 if [[ ! -f $DL/$tgz ]]; then
-	curl -fsSL -A vulnpocalypse-dev/0.1 -o "$DL/$tgz.part" "https://github.com/aquasecurity/trivy/releases/download/v0.75.0/$tgz"
+	curl -fsSL -A vulnpocalypse-dev/0.1 -o "$DL/$tgz.part" "https://github.com/aquasecurity/trivy/releases/download/v0.76.2/$tgz"
 	mv "$DL/$tgz.part" "$DL/$tgz"
 fi
 got=$(sha256sum "$DL/$tgz" | awk '{print $1}')

@@ -40,8 +40,8 @@ import (
 	"vulnpocalypse-agent/internal/upload"
 )
 
-// version is set at build time: -ldflags "-X main.version=0.2.2".
-var version = "0.2.2-dev"
+// version is set at build time: -ldflags "-X main.version=0.2.3".
+var version = "0.2.3-dev"
 
 const usage = `Usage: vulnpocalypse-agent COMMAND [FLAGS]
 

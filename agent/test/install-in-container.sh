@@ -20,7 +20,7 @@ IMG=$(sed -n 's/^IMAGE=\([^ ]*@sha256:[0-9a-f]*\)$/\1/p' $A/install.sh)
 VER=$(sed -n 's/^VERSION=//p' $A/install.sh)
 
 mkdir -p /tmp/from
-cp "$A/dist/vulnpocalypse-agent-$VER-linux-amd64" /dl/trivy_0.75.0_Linux-64bit.tar.gz /tmp/from/
+cp "$A/dist/vulnpocalypse-agent-$VER-linux-amd64" /dl/trivy_0.76.2_Linux-64bit.tar.gz /tmp/from/
 # a scheduler: Debian and Rocky get a stand-in cron daemon and /etc/cron.d;
 # Ubuntu stays without one (its image has /etc/cron.d, but not cron);
 # Alpine has busybox crond and its crontab
@@ -35,7 +35,7 @@ sh $A/install.sh --key $KEY --from /tmp/from </dev/null >/tmp/key-arg.log 2>&1
 check "--key KEY is refused" '[ $? != 0 ] && grep -q "does not go on the command line" /tmp/key-arg.log && [ ! -e /etc/vulnpocalypse ]'
 printf '%s\n' "$KEY" >/tmp/key && chmod 600 /tmp/key
 sh $A/install.sh --key-file /tmp/key --url https://vulnpocalypse.invalid --from /tmp/from \
-	--name "test $img" --paths /repo/agent/testdata/lockfiles </dev/null >/tmp/install.log 2>&1
+	--name "test $img" --paths /repo/agent/testdata/lockfiles --no-send </dev/null >/tmp/install.log 2>&1
 code=$?
 check "install.sh exits 0" '[ $code = 0 ]'
 [ $code = 0 ] || cat /tmp/install.log
@@ -50,7 +50,7 @@ check "state directory has mode 700 or 710" '[ "$(mode /var/lib/vulnpocalypse)" 
 check "every write is printed" '[ "$(grep -c "^+ write" /tmp/install.log)" -ge 3 ]'
 check "both sums are checked" '[ "$(grep -c "SHA-256 of .* is correct" /tmp/install.log)" = 2 ]'
 check "the first run shows a summary" 'grep -q "^Checks  " /tmp/install.log && grep -q "Nothing was sent" /tmp/install.log'
-check "without a terminal the first report waits for --yes" 'grep -q "install.sh sends the first report only with --yes" /tmp/install.log'
+check "--no-send leaves the first report to the daily run" 'grep -q "Not sent now. The first report goes out with" /tmp/install.log && ! grep -q "^+ .*run.sh send$" /tmp/install.log'
 check "the work directory is removed" '[ ! -e /var/lib/vulnpocalypse/work ]'
 case $img in
 debian* | rocky*) check "cron.d line" 'grep -q "^[0-9]* [1-5] \* \* \* root /usr/local/lib/vulnpocalypse/run.sh send" /etc/cron.d/vulnpocalypse-agent' ;;
@@ -146,12 +146,13 @@ check "a wrong SHA-256 installs nothing" '[ ! -e /etc/vulnpocalypse ] && [ ! -e 
 case $img in debian*)
 	# on a terminal (script gives one): the key is asked without echo, the
 	# name with the host name as suggestion, and the first send is asked
+	# (here answered n; Enter sends it, see Docker mode below)
 	{ sleep 2; printf '%s\n' "$KEY"; sleep 1; printf 'web-test\n'; sleep 20; printf 'n\n'; } |
 		script -qec "sh $A/install.sh --from /tmp/from" /tmp/tty.log >/dev/null 2>&1
 	check "terminal: key and name asked" 'grep -q "Agent key" /tmp/tty.log && grep -q "Server name in the dashboard \[$(uname -n)\]" /tmp/tty.log &&
 		grep -qx "KEY=$KEY" /etc/vulnpocalypse/agent.conf && grep -qx "NAME=web-test" /etc/vulnpocalypse/agent.conf'
 	check "terminal: the key is not shown" '! grep -q "$KEY" /tmp/tty.log'
-	check "terminal: the first send is asked" 'grep -q "Send the first report now? \[y/N\]" /tmp/tty.log && grep -q "Not sent now. The first report goes out with cron" /tmp/tty.log'
+	check "terminal: the first send is asked, n leaves it to the daily run" 'grep -q "Send the first report now? \[Y/n\]" /tmp/tty.log && grep -q "Not sent now. The first report goes out with cron" /tmp/tty.log'
 	sh $A/install.sh --uninstall >/dev/null 2>&1
 
 	# Docker mode with a stand-in docker command that records its arguments
@@ -162,13 +163,20 @@ case "$1 $2" in
 "ps --format") echo nginx:1.27.2 ;;
 "image inspect") case $3 in -f) echo 8000000 ;; *) echo '[]' ;; esac ;;
 "save -o") echo tar >"$3" ;;
-"run --rm") echo '{"step":"x"}' ;;
+"run --rm")
+	case "$*" in *" report send "*) if [ -f /tmp/send-fails ]; then
+		echo "vulnpocalypse-agent: send failed: the service answered 403: The report of web-2 was not stored." >&2
+		exit 1
+	fi ;; esac
+	echo '{"step":"x"}' ;;
 esac
 exit 0
 EOF
 	chmod 755 /usr/local/bin/docker
-	printf '%s\n' "$KEY" | sh $A/install.sh --key - --yes >/tmp/install-docker.log 2>&1
+	# without a terminal and without --yes the first report is sent too
+	printf '%s\n' "$KEY" | sh $A/install.sh --key - >/tmp/install-docker.log 2>&1
 	check "docker mode: install with --key - exits 0" '[ $? = 0 ]'
+	check "docker mode: without a terminal the first report is sent" 'grep -q " report send --state /keep" /tmp/docker.calls && ! grep -q "Not sent now" /tmp/install-docker.log'
 	check "docker mode: MODE=docker" 'grep -qx "MODE=docker" /etc/vulnpocalypse/agent.conf'
 	check "docker mode: name server-<6 hex digits> without a terminal" 'grep -Eqx "NAME=server-[0-9a-f]{6}" /etc/vulnpocalypse/agent.conf'
 	check "docker mode: image pulled by digest" 'grep -q "^docker pull $IMG$" /tmp/docker.calls && grep -q "pulled by its digest" /tmp/install-docker.log'
@@ -181,6 +189,18 @@ EOF
 	check "docker mode: report step of the scan without network" 'grep -q "^docker run --rm -i --name vulnpocalypse-agent-report --network none --user 65534:65534 .*--cap-drop ALL --security-opt no-new-privileges .*-v /var/lib/vulnpocalypse/work/keep:/keep $IMG report scan --state /keep --time-limit 30m$" /tmp/docker.calls'
 	check "docker mode: report step of the send with network, no host mounts" 'grep "^docker run --rm -i --name vulnpocalypse-agent-report --network bridge --user 65534:65534" /tmp/docker.calls | grep -v -- "-v /etc" | grep -q "report send --state /keep"'
 	check "docker mode: the key is not on a command line" '! grep -q "$KEY" /tmp/docker.calls'
+	# on a terminal, Enter at the question sends the first report
+	: >/tmp/docker.calls
+	{ sleep 2; printf '%s\n' "$KEY"; sleep 1; printf 'web-tty\n'; sleep 5; printf '\n'; } |
+		script -qec "sh $A/install.sh" /tmp/tty-docker.log >/dev/null 2>&1
+	check "terminal: Enter sends the first report" 'grep -q "Send the first report now? \[Y/n\]" /tmp/tty-docker.log && grep -q " report send --state /keep" /tmp/docker.calls'
+	# a refused first report: install.sh says so, keeps the agent and exits 1
+	touch /tmp/send-fails
+	printf '%s\n' "$KEY" | sh $A/install.sh --key - --yes >/tmp/send-fails.log 2>&1
+	code=$?
+	rm -f /tmp/send-fails
+	check "a refused first report: exit 1, the reason and what to do" '[ $code = 1 ] && grep -q "The report of web-2 was not stored" /tmp/send-fails.log &&
+		grep -q "The first report was not sent; the lines above say why" /tmp/send-fails.log && grep -q "run.sh send$" /tmp/send-fails.log && [ -s /etc/vulnpocalypse/agent.conf ]'
 	VULNPOCALYPSE_IMAGE=vulnpocalypse/agent:0.1.0 /usr/local/lib/vulnpocalypse/run.sh scan >/tmp/nodigest.log 2>&1
 	check "docker mode: an image without digest is refused" '[ $? != 0 ] && grep -q "is not pinned by its digest" /tmp/nodigest.log'
 	sh $A/install.sh --uninstall >/tmp/uninstall-docker.log 2>&1

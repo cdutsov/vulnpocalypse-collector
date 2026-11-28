@@ -5,12 +5,12 @@
 # run in a container, so the cron path (or "no scheduler") is tested. In Debian
 # a stand-in docker command also tests Docker mode. Each container: --network
 # none, 1 CPU, 1 GB, removed at the end. Run it through bin/heavy.sh.
-# Needs agent/dist (build.sh) and /srv/secaudit-dev/agent-test/dl/trivy_0.75.0_Linux-64bit.tar.gz.
+# Needs agent/dist (build.sh) and /srv/secaudit-dev/agent-test/dl/trivy_0.76.2_Linux-64bit.tar.gz.
 set -uo pipefail
 cd "$(dirname "$0")/../.." || exit 2
 DL=/srv/secaudit-dev/agent-test/dl
 IMAGES=${IMAGES:-debian:bookworm-20261027-slim ubuntu:noble-20261110 rockylinux/rockylinux:9.9.20261112.0 rockylinux/rockylinux:8.10.20240528 alpine:3.24.3}
-[[ -f $DL/trivy_0.75.0_Linux-64bit.tar.gz ]] || { echo "missing $DL/trivy_0.75.0_Linux-64bit.tar.gz" >&2; exit 2; }
+[[ -f $DL/trivy_0.76.2_Linux-64bit.tar.gz ]] || { echo "missing $DL/trivy_0.76.2_Linux-64bit.tar.gz" >&2; exit 2; }
 VER=$(sed -n 's/^VERSION=//p' agent/install.sh)
 [[ -x agent/dist/vulnpocalypse-agent-$VER-linux-amd64 ]] || { echo "build the agent first (agent/build.sh)" >&2; exit 2; }
 fail=0

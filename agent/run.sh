@@ -27,7 +27,7 @@ STATE=${VULNPOCALYPSE_STATE:-/var/lib/vulnpocalypse}
 # Docker mode: the agent image by its digest, so the registry cannot hand out
 # other content. agent/build.sh writes the digest at release; the registry
 # name registry.invalid is a placeholder until the image is published.
-IMAGE=${VULNPOCALYPSE_IMAGE:-ghcr.io/cdutsov/vulnpocalypse/agent:0.2.2@sha256:638fa6d29e1207057b225e81033c478d021119bc3bceb06e7449d0ad8d723924}
+IMAGE=${VULNPOCALYPSE_IMAGE:-ghcr.io/cdutsov/vulnpocalypse/agent:0.2.3@sha256:b4c751204ddab9ee1d9a4bdbdafda7d79152b1b89804219d71c4052aecb06d08}
 CONTAINER=${VULNPOCALYPSE_CONTAINER:-vulnpocalypse-agent}
 setting() { sed -n "s/^$1=//p" "$CONF" 2>/dev/null | tail -n 1 | tr -d "\"'"; }
 has() { command -v "$1" >/dev/null 2>&1; }

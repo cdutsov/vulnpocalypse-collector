@@ -61,9 +61,12 @@ environment variable `VULNPOCALYPSE_KEY`; the server name is then `server-` and 
 
 Options: `--name NAME`, `--paths "/srv/app /opt/tool"` (app directories whose lockfiles are scanned),
 `--images all|none|"nginx:1.27 app:3"` (default `all`: the images of the running containers),
-`--mode docker|binary`, `--yes` (send the first report at the end of the install without asking; without a
-terminal, `install.sh` sends it only with `--yes`, else the daily run sends it), `--from DIR` (take the
-downloads from a directory, for servers without internet access).
+`--mode docker|binary`, `--yes` (send the first report at the end of the install without asking),
+`--no-send` (leave the first report to the daily run), `--from DIR` (take the downloads from a directory, for
+servers without internet access). On a terminal `install.sh` asks before it sends the first report, and Enter
+sends it; without a terminal it sends it unless `--no-send` is given. When the first report fails, for example
+because the plan does not have room for another server, `install.sh` prints the answer of the service and
+exits with status 1; the agent stays installed.
 
 On a terminal, `install.sh` and `run.sh` print in color and show a spinner while a step runs. Without a
 terminal (the daily timer, a pipe, a log file) the output is plain text. `NO_COLOR=1`, `TERM=dumb` or
@@ -323,7 +326,7 @@ The release and container tests run on the build host of the maintainer, through
 that are not part of this repository (`bin/go.sh`, `bin/heavy.sh`, `/srv/secaudit-dev`):
 
 ```sh
-agent/build.sh 0.2.2                     # static binaries in agent/dist, sums into install.sh, the image and its digest into run.sh and install.sh
+agent/build.sh 0.2.3                     # static binaries in agent/dist, sums into install.sh, the image and its digest into run.sh and install.sh
 agent/test/host-dry-run.sh               # Docker mode on the build host, dry run
 agent/test/fetch-test-inputs.sh          # once: test distro images, Trivy release tarball, Rocky 8 openssh packages, alpine tar
 agent/test/sbom-equivalence.sh           # minimised and full SBOM give the same Trivy findings

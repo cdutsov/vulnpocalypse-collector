@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -18,11 +19,12 @@ import (
 // recorder is a throwaway HTTP server on 127.0.0.1:18431 (the agent port
 // range of AGENTS.md) that records each request and answers from a list.
 type recorder struct {
-	mu      sync.Mutex
-	reqs    []recorded
-	answers []int
-	srv     *http.Server
-	url     string
+	mu         sync.Mutex
+	reqs       []recorded
+	answers    []int
+	retryAfter string // of a 429 answer (default 7)
+	srv        *http.Server
+	url        string
 }
 
 type recorded struct {
@@ -52,10 +54,14 @@ func newRecorder(t *testing.T, answers ...int) *recorder {
 		if len(r.answers) > 0 {
 			code, r.answers = r.answers[0], r.answers[1:]
 		}
+		ra := r.retryAfter
 		r.mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
 		if code == 429 {
-			w.Header().Set("Retry-After", "7")
+			if ra == "" {
+				ra = "7"
+			}
+			w.Header().Set("Retry-After", ra)
 		}
 		w.WriteHeader(code)
 		if code == 200 {
@@ -108,12 +114,47 @@ func TestSendGivesUp(t *testing.T) {
 	}
 }
 
+// A limit of the hour (Retry-After over 5 minutes) ends the tries at once:
+// the next tries in the next minutes would be refused as well.
+func TestSendStopsAtHourlyLimit(t *testing.T) {
+	rec := newRecorder(t, 429, 200)
+	rec.retryAfter = "1500"
+	c := Client{URL: rec.url, Key: "k", Sleep: func(time.Duration) { t.Error("no wait expected") }}
+	resp, err := c.Send(context.Background(), Gzip([]byte("{}")))
+	if err == nil || resp == nil || resp.Status != 429 || len(rec.reqs) != 1 {
+		t.Fatalf("err %v resp %+v requests %d", err, resp, len(rec.reqs))
+	}
+}
+
 func TestSendNoRetryOn401(t *testing.T) {
 	rec := newRecorder(t, 401)
 	c := Client{URL: rec.url, Key: "k", Sleep: func(time.Duration) { t.Error("no wait expected") }}
 	resp, err := c.Send(context.Background(), Gzip([]byte("{}")))
 	if err == nil || resp == nil || resp.Status != 401 || len(rec.reqs) != 1 {
 		t.Fatalf("err %v resp %+v requests %d", err, resp, len(rec.reqs))
+	}
+}
+
+// Review A2: when the server limit of the plan refuses a report, the answer
+// of the service reaches the terminal (or the journal of the timer) whole: the
+// message with the server name and the link to the billing page, after one
+// request (the code of the released agent 0.2.2).
+func TestSendServerLimitMessage(t *testing.T) {
+	msg := "The report of web-2 was not stored. The Free plan has 1 server and the account has 1. " +
+		"Choose a paid plan on the billing page, or delete a server on the dashboard."
+	n := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n++
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusForbidden)
+		io.WriteString(w, `{"error":"server_limit","message":"`+msg+`","url":"https://vulnpocalypse.example/dashboard/billing"}`)
+	}))
+	defer srv.Close()
+	c := Client{URL: srv.URL, Key: "k", Sleep: func(time.Duration) { t.Error("no wait expected") }}
+	_, err := c.Send(context.Background(), Gzip([]byte("{}")))
+	want := "the service answered 403: " + msg + " https://vulnpocalypse.example/dashboard/billing"
+	if err == nil || err.Error() != want || n != 1 {
+		t.Fatalf("err %v after %d requests, want %q", err, n, want)
 	}
 }
 

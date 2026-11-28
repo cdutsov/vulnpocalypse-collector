@@ -121,3 +121,71 @@ func TestMinimiseDropsPathsOfApplications(t *testing.T) {
 		t.Errorf("names: %s", s)
 	}
 }
+
+// Review 2026-11-27 engine 1: signed Debian kernel images get the source
+// package linux with the version of the image package (the Debian tracker
+// lists the kernel CVEs under linux, not linux-signed-amd64). Names and
+// versions of trixie, bookworm and trixie-backports; linux-signed-5.10-amd64
+// is the signed kernel of buster LTS, whose CVEs the tracker lists under
+// linux-5.10.
+func TestKernelSource(t *testing.T) {
+	src := func(name, version string) []property {
+		ps := []property{{"aquasecurity:trivy:PkgType", "debian"}, {"aquasecurity:trivy:SrcName", name}}
+		if version != "" {
+			ps = append(ps, property{"aquasecurity:trivy:SrcVersion", version})
+		}
+		return ps
+	}
+	deb := func(name, version string) string {
+		return "pkg:deb/debian/" + name + "@" + version + "?arch=amd64&distro=debian-13.8"
+	}
+	linux := func(name, version, release string) []property {
+		ps := []property{{"aquasecurity:trivy:PkgType", "debian"}, {"aquasecurity:trivy:SrcName", name}, {"aquasecurity:trivy:SrcVersion", version}}
+		if release != "" {
+			ps = append(ps, property{"aquasecurity:trivy:SrcRelease", release})
+		}
+		return ps
+	}
+	for _, tc := range []struct {
+		name, version, purl string
+		in, want            []property
+	}{
+		{"linux-image-6.1.0-17-amd64", "6.1.69-1", deb("linux-image-6.1.0-17-amd64", "6.1.69-1"),
+			src("linux-signed-amd64", "6.1.69+1"), linux("linux", "6.1.69", "1")},
+		{"linux-image-6.12.115+deb13.1-cloud-amd64", "6.12.115-2", deb("linux-image-6.12.115%2Bdeb13.1-cloud-amd64", "6.12.115-2"),
+			src("linux-signed-amd64", "6.12.115+2"), linux("linux", "6.12.115", "2")},
+		{"linux-image-6.16.12+deb13-arm64", "6.16.12-1~bpo13+1", deb("linux-image-6.16.12%2Bdeb13-arm64", "6.16.12-1~bpo13+1"),
+			src("linux-signed-arm64", "6.16.12+1~bpo13+1"), linux("linux", "6.16.12", "1~bpo13+1")},
+		{"linux-image-5.10.0-0.deb10.30-amd64", "5.10.218-1~deb10u1", deb("linux-image-5.10.0-0.deb10.30-amd64", "5.10.218-1~deb10u1"),
+			src("linux-signed-5.10-amd64", "5.10.218+1~deb10u1"), linux("linux-5.10", "5.10.218", "1~deb10u1")},
+		// meta packages, images that are built from linux, Ubuntu
+		{"linux-image-amd64", "6.12.118-1", deb("linux-image-amd64", "6.12.118-1"),
+			src("linux-signed-amd64", "6.12.118+1"), src("linux-signed-amd64", "6.12.118+1")},
+		{"linux-image-6.12.113+deb13-amd64-unsigned", "6.12.113-1", deb("linux-image-6.12.113%2Bdeb13-amd64-unsigned", "6.12.113-1"),
+			linux("linux", "6.12.113", "1"), linux("linux", "6.12.113", "1")},
+		{"linux-image-6.8.0-49-generic", "6.8.0-49.49", "pkg:deb/ubuntu/linux-image-6.8.0-49-generic@6.8.0-49.49?arch=amd64&distro=ubuntu-24.04",
+			src("linux-signed", "6.8.0-49.49"), src("linux-signed", "6.8.0-49.49")},
+		{"linux-headers-6.12.113+deb13-amd64", "6.12.113-1", deb("linux-headers-6.12.113%2Bdeb13-amd64", "6.12.113-1"),
+			linux("linux", "6.12.113", "1"), linux("linux", "6.12.113", "1")},
+	} {
+		if got := kernelSource(tc.name, tc.version, tc.purl, tc.in); !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("%s:\n got %v\nwant %v", tc.name, got, tc.want)
+		}
+	}
+	// through Minimise, with the module label of an RPM package (engine 2)
+	in := `{"bomFormat":"CycloneDX","specVersion":"1.6","components":[
+	 {"bom-ref":"a","type":"library","name":"linux-image-6.1.0-17-amd64","version":"6.1.69-1","purl":"pkg:deb/debian/linux-image-6.1.0-17-amd64@6.1.69-1?arch=amd64&distro=debian-12.4",
+	  "properties":[{"name":"aquasecurity:trivy:SrcName","value":"linux-signed-amd64"},{"name":"aquasecurity:trivy:SrcVersion","value":"6.1.69+1"}]},
+	 {"bom-ref":"b","type":"library","name":"nodejs","version":"1:18.14.2-2.module+el9.2.0+18157+e1f1b4b0",
+	  "properties":[{"name":"aquasecurity:trivy:SrcName","value":"nodejs"},{"name":"aquasecurity:trivy:Modularitylabel","value":"nodejs:18:9020020230223143515:rhel9"}]}]}`
+	min, _, err := Minimise([]byte(in), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`{"name":"aquasecurity:trivy:SrcName","value":"linux"},{"name":"aquasecurity:trivy:SrcVersion","value":"6.1.69"},{"name":"aquasecurity:trivy:SrcRelease","value":"1"}`,
+		`{"name":"aquasecurity:trivy:Modularitylabel","value":"nodejs:18:9020020230223143515:rhel9"}`} {
+		if !strings.Contains(string(min), want) {
+			t.Errorf("%s missing: %s", want, min)
+		}
+	}
+}

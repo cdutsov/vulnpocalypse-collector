@@ -5,27 +5,90 @@ import (
 	"encoding/json"
 	"fmt"
 	"path"
+	"regexp"
 	"strconv"
 	"strings"
 )
 
 // keepProps are the Trivy properties that vulnerability matching reads back
 // from a CycloneDX SBOM. File paths, layer digests, sizes, licences, hashes,
-// suppliers and descriptions are dropped.
+// suppliers and descriptions are dropped. Modularitylabel names the module
+// stream of an RPM package (nodejs:18:9020020230223143515:rhel9): Trivy
+// looks up the advisories of that stream on Red Hat, Rocky and Alma.
 var keepProps = map[string]bool{
-	"aquasecurity:trivy:SchemaVersion":    true,
-	"aquasecurity:trivy:Class":            true,
-	"aquasecurity:trivy:Type":             true,
-	"aquasecurity:trivy:PkgID":            true,
-	"aquasecurity:trivy:PkgType":          true,
-	"aquasecurity:trivy:SrcName":          true,
-	"aquasecurity:trivy:SrcVersion":       true,
-	"aquasecurity:trivy:SrcRelease":       true,
-	"aquasecurity:trivy:SrcEpoch":         true,
-	"aquasecurity:trivy:Modularitystream": true,
-	"aquasecurity:trivy:ImageID":          true,
-	"aquasecurity:trivy:RepoDigest":       true,
-	"aquasecurity:trivy:RepoTag":          true,
+	"aquasecurity:trivy:SchemaVersion":   true,
+	"aquasecurity:trivy:Class":           true,
+	"aquasecurity:trivy:Type":            true,
+	"aquasecurity:trivy:PkgID":           true,
+	"aquasecurity:trivy:PkgType":         true,
+	"aquasecurity:trivy:SrcName":         true,
+	"aquasecurity:trivy:SrcVersion":      true,
+	"aquasecurity:trivy:SrcRelease":      true,
+	"aquasecurity:trivy:SrcEpoch":        true,
+	"aquasecurity:trivy:Modularitylabel": true,
+	"aquasecurity:trivy:ImageID":         true,
+	"aquasecurity:trivy:RepoDigest":      true,
+	"aquasecurity:trivy:RepoTag":         true,
+}
+
+// signedKernelRe matches the source packages of the signed Debian kernel
+// images: linux-signed-amd64, linux-signed-arm64, linux-signed-5.10-amd64.
+var signedKernelRe = regexp.MustCompile(`^linux-signed(-[0-9][0-9.]*)?-[a-z0-9]+$`)
+
+// kernelSource gives a signed Debian kernel image the source package of the
+// kernel. Debian builds linux-image-6.1.0-17-amd64 from linux-signed-amd64
+// 6.1.69+1, which the Debian security tracker does not list: the tracker
+// lists the kernel CVEs under linux. Trivy looks advisories up by the source
+// package, so a host without linux-headers would not get any kernel CVE.
+// The package version (6.1.69-1) is the version of linux, so it becomes the
+// source version and release. Other components keep their properties: the
+// meta packages (linux-image-amd64 would repeat the findings of the newest
+// image), and Ubuntu, where the linux-modules packages have the source linux.
+func kernelSource(name, version, purl string, props []property) []property {
+	rest, ok := strings.CutPrefix(name, "linux-image-")
+	if !ok || rest == "" || rest[0] < '0' || rest[0] > '9' || !strings.HasPrefix(purl, "pkg:deb/debian/") {
+		return props
+	}
+	const src = "aquasecurity:trivy:Src"
+	sub := ""
+	found := false
+	for _, p := range props {
+		if p.Name == src+"Name" {
+			m := signedKernelRe.FindStringSubmatch(p.Value)
+			if m == nil {
+				return props
+			}
+			sub, found = m[1], true
+		}
+	}
+	if !found {
+		return props
+	}
+	epoch, ver := "", version
+	if i := strings.Index(ver, ":"); i >= 0 {
+		epoch, ver = ver[:i], ver[i+1:]
+	}
+	upstream, release := ver, ""
+	if i := strings.LastIndex(ver, "-"); i >= 0 {
+		upstream, release = ver[:i], ver[i+1:]
+	}
+	if upstream == "" {
+		return props
+	}
+	out := make([]property, 0, len(props)+2)
+	for _, p := range props {
+		if !strings.HasPrefix(p.Name, src) {
+			out = append(out, p)
+		}
+	}
+	out = append(out, property{src + "Name", "linux" + sub}, property{src + "Version", upstream})
+	if release != "" {
+		out = append(out, property{src + "Release", release})
+	}
+	if epoch != "" {
+		out = append(out, property{src + "Epoch", epoch})
+	}
+	return out
 }
 
 type property struct {
@@ -91,7 +154,7 @@ func Minimise(full []byte, label string) ([]byte, int, error) {
 				props = append(props, p)
 			}
 		}
-		c.Properties = props
+		c.Properties = kernelSource(c.Name, c.Version, c.PURL, props)
 	}
 	out := bom{BOMFormat: in.BOMFormat, SpecVersion: in.SpecVersion, Version: 1}
 	if in.Metadata != nil && in.Metadata.Component != nil {

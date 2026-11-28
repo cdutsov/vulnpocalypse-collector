@@ -1,10 +1,10 @@
 # vulnpocalypse/agent: the agent and Trivy on Alpine. run.sh starts it with
 # read-only mounts of the host (README.md, "What runs"). build.sh compiles the
 # static binary into dist/ first.
-FROM aquasec/trivy:0.75.0@sha256:af6acf9a6b85dfe389a1941505c0ce9efef52a4719635e1a962f022a3d855daa AS trivy
+FROM aquasec/trivy:0.76.2@sha256:8f6bb947dbc528902e11f2f5be52f7b519f6a39d5d148f41166f2040499768fb AS trivy
 
-FROM alpine:3.24.3
-ARG VERSION=0.2.2
+FROM alpine:3.24.4
+ARG VERSION=0.2.3
 ARG TARGETARCH=amd64
 COPY --from=trivy /usr/local/bin/trivy /usr/local/bin/trivy
 COPY dist/vulnpocalypse-agent-${VERSION}-linux-${TARGETARCH} /usr/local/bin/vulnpocalypse-agent

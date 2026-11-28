@@ -82,9 +82,10 @@ func CheckURL(raw string) error {
 func errRedirect(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 
 // Send posts the gzip payload. It retries on network errors, 408, 429 and
-// 5xx answers, waiting Backoff, then twice as long each time (or what
-// Retry-After asks, up to 5 minutes). It does not follow redirects, and a 2xx
-// answer counts only when it names the stored report.
+// 5xx answers, waiting Backoff, then twice as long each time, or what
+// Retry-After asks. A Retry-After over 5 minutes (a limit of the hour) ends
+// the tries: the error says when to send again. It does not follow
+// redirects, and a 2xx answer counts only when it names the stored report.
 func (c Client) Send(ctx context.Context, gz []byte) (*Response, error) {
 	if err := CheckURL(c.URL); err != nil {
 		return nil, err
@@ -158,7 +159,10 @@ func (c Client) Send(ctx context.Context, gz []byte) (*Response, error) {
 		}
 		if s := resp.Header.Get("Retry-After"); s != "" {
 			if n, err := strconv.Atoi(s); err == nil && n > 0 {
-				wait = min(time.Duration(n)*time.Second, 5*time.Minute)
+				if n > 300 {
+					return r, lastErr
+				}
+				wait = time.Duration(n) * time.Second
 			}
 		}
 	}

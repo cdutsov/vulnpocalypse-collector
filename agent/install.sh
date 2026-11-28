@@ -4,7 +4,8 @@
 # writes and every command it runs.
 #
 #   sudo sh install.sh [--name NAME] [--paths "/srv/app /opt/tool"]
-#                      [--images all|none|"img1 img2"] [--mode docker|binary] [--yes]
+#                      [--images all|none|"img1 img2"] [--mode docker|binary]
+#                      [--yes | --no-send]
 #   sudo sh install.sh --uninstall       remove everything this script made
 #
 # The agent key does not go on the command line, where sudo logs it and ps
@@ -22,20 +23,20 @@
 #     /usr/local/lib/vulnpocalypse/run.sh and /var/lib/vulnpocalypse/
 #  4. a systemd timer once a day at a random time (or a cron line)
 #  5. a first run that sends nothing (scan) and shows what it found
-#  6. asks before the first report is sent; without a terminal it sends only
-#     with --yes
+#  6. sends the first report: on a terminal it asks first (Enter sends it),
+#     --yes sends without asking, --no-send leaves it to the daily run
 set -eu
 
-VERSION=0.2.2
+VERSION=0.2.3
 URL=https://vulnpocalypse.invalid                    # the service; the site fills it in
 DOWNLOAD=https://vulnpocalypse.invalid/dl/agent      # where the agent binaries are served
 # Docker mode: the image by its digest (agent/build.sh writes it; registry.invalid is a placeholder)
-IMAGE=ghcr.io/cdutsov/vulnpocalypse/agent:0.2.2@sha256:638fa6d29e1207057b225e81033c478d021119bc3bceb06e7449d0ad8d723924
-AGENT_SHA256_amd64=975aee9439bae602b87e6ece247120de64ad7c331cc3b6e42fa809751b5cca20
-AGENT_SHA256_arm64=67d1d3a1fbae406d00cce4377bc8ca199582ffe56bf17a3b65a694a6c72e31be
-TRIVY_VERSION=0.75.0                               # from github.com/aquasecurity/trivy releases
-TRIVY_SHA256_amd64=c6e65abddb348e25f10549df887045629cf28cc72453cd1c63acb717316b3f3f
-TRIVY_SHA256_arm64=a1ee9f6ffb7d112b64ff726a2a0717c21175c1114361391f4a132956751a13b3
+IMAGE=ghcr.io/cdutsov/vulnpocalypse/agent:0.2.3@sha256:b4c751204ddab9ee1d9a4bdbdafda7d79152b1b89804219d71c4052aecb06d08
+AGENT_SHA256_amd64=101918c6d955855c9239c434b8d3010601671b7cc56c1a0ee7e011985aaa2691
+AGENT_SHA256_arm64=6fcbdd0550209523452ece6e1959634417f8e41aca17096dcb18141bf651176d
+TRIVY_VERSION=0.76.2                               # from github.com/aquasecurity/trivy releases
+TRIVY_SHA256_amd64=bc0fc726e017b8927a62b2d3531d7a84ee01769daf5c99ed866dced54089fdbf
+TRIVY_SHA256_arm64=ab9d51f86e6a5fb936f605faff6b593ac51bc378fff4d3e8b9d58358b9c367c3
 
 LIB=/usr/local/lib/vulnpocalypse
 CONF_DIR=/etc/vulnpocalypse
@@ -120,7 +121,7 @@ has() { command -v "$1" >/dev/null 2>&1; }
 # a number from 0 to 65535 from /dev/urandom
 random() { od -An -N2 -tu2 /dev/urandom | tr -d ' \n'; }
 
-KEY=${VULNPOCALYPSE_KEY:-} KEY_FROM="" NAME="" PATHS="" IMAGES=all MODE="" YES="" UNINSTALL="" FROM=""
+KEY=${VULNPOCALYPSE_KEY:-} KEY_FROM="" NAME="" PATHS="" IMAGES=all MODE="" YES="" NOSEND="" UNINSTALL="" FROM=""
 while [ $# -gt 0 ]; do
 	case $1 in
 	--key) [ "${2:-}" = - ] || die "the key does not go on the command line (sudo logs it): leave --key out and paste it when asked, or use --key-file FILE or --key - (standard input)"
@@ -133,6 +134,7 @@ while [ $# -gt 0 ]; do
 	--mode) MODE=$2; shift ;;
 	--from) FROM=$2; shift ;; # a directory with the downloads, for servers without internet access
 	--yes) YES=1 ;;
+	--no-send) NOSEND=1 ;;
 	--uninstall) UNINSTALL=1 ;;
 	*) die "unknown option $1 (see the comments at the top of this file)" ;;
 	esac
@@ -306,7 +308,7 @@ STATE=${VULNPOCALYPSE_STATE:-/var/lib/vulnpocalypse}
 # Docker mode: the agent image by its digest, so the registry cannot hand out
 # other content. agent/build.sh writes the digest at release; the registry
 # name registry.invalid is a placeholder until the image is published.
-IMAGE=${VULNPOCALYPSE_IMAGE:-ghcr.io/cdutsov/vulnpocalypse/agent:0.2.2@sha256:638fa6d29e1207057b225e81033c478d021119bc3bceb06e7449d0ad8d723924}
+IMAGE=${VULNPOCALYPSE_IMAGE:-ghcr.io/cdutsov/vulnpocalypse/agent:0.2.3@sha256:b4c751204ddab9ee1d9a4bdbdafda7d79152b1b89804219d71c4052aecb06d08}
 CONTAINER=${VULNPOCALYPSE_CONTAINER:-vulnpocalypse-agent}
 setting() { sed -n "s/^$1=//p" "$CONF" 2>/dev/null | tail -n 1 | tr -d "\"'"; }
 has() { command -v "$1" >/dev/null 2>&1; }
@@ -757,21 +759,25 @@ run "$LIB/run.sh" scan || say "The scan failed; the output above says why."
 say ""
 say "Files: $CONF_DIR/agent.conf, $CONF_DIR/server-id, $LIB/, $STATE/"
 hint "To see the payload before it is sent: " "sudo $LIB/run.sh scan --dry-run"
-send=""
-if [ -n "$YES" ]; then
-	send=1
-elif [ -t 0 ]; then
-	printf '%sSend the first report now? [y/N]%s ' "$BOLD" "$OFF"
+# the first report: sent unless --no-send or the answer n; the dashboard
+# shows the server within a minute of it
+send=1
+if [ -n "$NOSEND" ]; then
+	send=""
+elif [ -z "$YES" ] && [ -t 0 ]; then
+	printf '%sSend the first report now? [Y/n]%s ' "$BOLD" "$OFF"
 	read -r answer || answer=""
-	case $answer in y | Y | yes) send=1 ;; esac
+	case $answer in [Nn]*) send="" ;; esac
 fi
-if [ -n "$send" ]; then
-	run "$LIB/run.sh" send
-elif [ -t 0 ]; then
-	hint "Not sent now. The first report goes out with ${when:-your daily run} at $hour:$(printf %02d "$minute"). To send it now: " "sudo $LIB/run.sh send"
-else
-	say "Not sent now: without a terminal, install.sh sends the first report only with --yes."
-	[ -n "$when" ] && say "The first report goes out with $when at $hour:$(printf %02d "$minute")."
-	hint "To send it now: " "sudo $LIB/run.sh send"
+at="$hour:$(printf %02d "$minute")"
+if [ -z "$send" ]; then
+	hint "Not sent now. The first report goes out with ${when:-your daily run} at $at. To send it now: " "sudo $LIB/run.sh send"
+elif ! run "$LIB/run.sh" send; then
+	say ""
+	bold "The first report was not sent; the lines above say why."
+	say "The agent is installed${when:+, and $when sends the next report at $at}."
+	hint "To try again: " "sudo $LIB/run.sh send"
+	hint "To remove the agent: " "sudo sh install.sh --uninstall"
+	exit 1
 fi
 hint "To remove the agent: " "sudo sh install.sh --uninstall"

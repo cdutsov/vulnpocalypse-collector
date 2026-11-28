@@ -12,7 +12,7 @@
 # store); run.sh refuses an image without a digest.
 set -euo pipefail
 cd "$(dirname "$0")"
-V=${1:-0.2.2}
+V=${1:-0.2.3}
 REGISTRY=${REGISTRY:-registry.invalid/vulnpocalypse}
 mkdir -p dist
 for arch in amd64 arm64; do

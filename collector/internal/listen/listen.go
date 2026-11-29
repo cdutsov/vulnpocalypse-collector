@@ -10,6 +10,7 @@ import (
 	"net/netip"
 	"os"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -25,6 +26,7 @@ type Socket struct {
 	Port    int
 	Inode   uint64
 	Process string
+	PIDs    []int // processes that hold the socket (NameFromProc, NameFromSS)
 }
 
 // Read returns the listening sockets of the host network namespace. It reads
@@ -111,12 +113,13 @@ func hexAddr(s string) (netip.Addr, int, error) {
 
 var socketLink = regexp.MustCompile(`^socket:\[(\d+)\]$`)
 
-// NameFromProc fills Process from /proc/<pid>/fd links. Inside a container
-// the kernel refuses these links for host processes; NameFromSS covers that.
+// NameFromProc fills Process and PIDs from /proc/<pid>/fd links. Inside a
+// container the kernel refuses these links for host processes; NameFromSS
+// covers that.
 func NameFromProc(f hostfs.FS, socks []Socket) {
 	want := map[uint64]bool{}
 	for _, s := range socks {
-		if s.Inode != 0 && s.Process == "" {
+		if s.Inode != 0 {
 			want[s.Inode] = true
 		}
 	}
@@ -124,13 +127,15 @@ func NameFromProc(f hostfs.FS, socks []Socket) {
 		return
 	}
 	names := map[uint64]string{}
+	pids := map[uint64][]int{}
 	procs, err := f.ReadDir("/proc")
 	if err != nil {
 		return
 	}
-	hostfs.Say("look up the process of %d listening sockets in /proc/*/fd (links only, not the files)", len(want))
+	hostfs.Say("look up the processes of %d listening sockets in /proc/*/fd (links only, not the files)", len(want))
 	for _, p := range procs {
-		if _, err := strconv.Atoi(p.Name()); err != nil {
+		pid, err := strconv.Atoi(p.Name())
+		if err != nil {
 			continue
 		}
 		fds, err := f.ReadDir("/proc/" + p.Name() + "/fd")
@@ -148,7 +153,13 @@ func NameFromProc(f hostfs.FS, socks []Socket) {
 				continue
 			}
 			ino, _ := strconv.ParseUint(m[1], 10, 64)
-			if !want[ino] || names[ino] != "" {
+			if !want[ino] {
+				continue
+			}
+			if l := pids[ino]; len(l) == 0 || l[len(l)-1] != pid {
+				pids[ino] = append(l, pid)
+			}
+			if names[ino] != "" {
 				continue
 			}
 			if comm == "" {
@@ -156,15 +167,23 @@ func NameFromProc(f hostfs.FS, socks []Socket) {
 			}
 			names[ino] = comm
 		}
-		if len(names) == len(want) {
-			break
-		}
 	}
 	for i := range socks {
 		if n := names[socks[i].Inode]; n != "" && socks[i].Process == "" {
 			socks[i].Process = n
 		}
+		socks[i].PIDs = addPIDs(socks[i].PIDs, pids[socks[i].Inode])
 	}
+}
+
+// addPIDs adds the pids that are not in list yet.
+func addPIDs(list, more []int) []int {
+	for _, p := range more {
+		if !slices.Contains(list, p) {
+			list = append(list, p)
+		}
+	}
+	return list
 }
 
 func readComm(f hostfs.FS, pid string) string {
@@ -182,12 +201,14 @@ func readComm(f hostfs.FS, pid string) string {
 var (
 	ssIno  = regexp.MustCompile(`\bino:(\d+)`)
 	ssUser = regexp.MustCompile(`users:\(\("((?:[^"\\]|\\.)*)"`)
+	ssPID  = regexp.MustCompile(`\bpid=(\d+)`)
 )
 
-// NameFromSS fills Process from the output of `ss -Hltunpe` that the wrapper
-// saved on the host.
+// NameFromSS fills Process and PIDs from the output of `ss -Hltunpe` that
+// the wrapper saved on the host.
 func NameFromSS(out string, socks []Socket) {
 	names := map[uint64]string{}
+	pids := map[uint64][]int{}
 	for _, line := range strings.Split(out, "\n") {
 		mi := ssIno.FindStringSubmatch(line)
 		mu := ssUser.FindStringSubmatch(line)
@@ -195,14 +216,22 @@ func NameFromSS(out string, socks []Socket) {
 			continue
 		}
 		ino, _ := strconv.ParseUint(mi[1], 10, 64)
-		if ino != 0 {
-			names[ino] = report.Printable(mu[1])
+		if ino == 0 {
+			continue
+		}
+		names[ino] = report.Printable(mu[1])
+		users := line[strings.Index(line, "users:("):]
+		for _, m := range ssPID.FindAllStringSubmatch(users, -1) {
+			if pid, err := strconv.Atoi(m[1]); err == nil {
+				pids[ino] = addPIDs(pids[ino], []int{pid})
+			}
 		}
 	}
 	for i := range socks {
 		if n := names[socks[i].Inode]; n != "" && socks[i].Process == "" {
 			socks[i].Process = n
 		}
+		socks[i].PIDs = addPIDs(socks[i].PIDs, pids[socks[i].Inode])
 	}
 }
 

@@ -62,7 +62,11 @@ type Env struct {
 	DockerError    string
 	Containers     []dockerinfo.Container
 	DockerSecurity []string
-	procs          map[string]bool
+	// Runtime is what runs on the host (package procs); RuntimeErr says why
+	// it is nil.
+	Runtime    *report.Runtime
+	RuntimeErr string
+	procs      map[string]bool
 	ssh            *sshConfig
 }
 

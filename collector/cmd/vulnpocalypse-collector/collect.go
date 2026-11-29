@@ -19,6 +19,7 @@ import (
 	"vulnpocalypse-collector/internal/facts"
 	"vulnpocalypse-collector/internal/hostfs"
 	"vulnpocalypse-collector/internal/listen"
+	"vulnpocalypse-collector/internal/procs"
 	"vulnpocalypse-collector/internal/report"
 	"vulnpocalypse-collector/internal/sbom"
 )
@@ -231,6 +232,14 @@ func hostPart(o options, needKey bool) (*part, error) {
 		for _, c := range env.Containers {
 			r.Containers = append(r.Containers, c.Report())
 		}
+	}
+
+	hostfs.Say("running programs")
+	if rt, err := procs.Read(f, env.Input, host.PackageManager, env.Sockets); err != nil {
+		env.RuntimeErr = report.Clip(err.Error(), 400)
+		r.Errors = append(r.Errors, report.Clip("running programs: "+err.Error(), 1000))
+	} else {
+		env.Runtime, r.Runtime = rt, rt
 	}
 
 	r.Checks = append([]report.Check{}, checks.Run(env)...)

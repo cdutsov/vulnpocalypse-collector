@@ -2,9 +2,12 @@
 
 The collector of [Vulnpocalypse](https://vulnpocalypse.ch), a hosted security audit for self-managed Linux servers.
 It runs once a day on a server, makes the package lists (CycloneDX SBOMs) of the host, of the images of the running
-containers and of the app directories you name, runs local checks (SSH, updates, firewall, Docker, accounts) and
+containers and of the app directories you name, runs local checks (SSH, updates, firewall, Docker, accounts),
+notes which programs run and which packages they have loaded (paths from `/proc/<pid>/maps`, not memory) and
 sends the result to Vulnpocalypse in one HTTPS request. The service matches the package lists against
-vulnerability databases and sends a daily digest with the command that fixes each finding.
+vulnerability databases, ranks first the findings in code that runs on a public port, keeps the findings of an
+updated package open while a service still runs the old files, and sends a daily digest with the command that
+fixes each finding.
 
 The collector does not open a port and does not take commands from the service.
 
@@ -13,8 +16,8 @@ The collector does not open a port and does not take commands from the service.
 - `schema/`: the report format (JSON Schema), the catalog of the checks and examples of the answers of the upload
   API.
 
-The code here is the code of the released collector 0.3.0: the image `ghcr.io/cdutsov/vulnpocalypse/collector:0.3.0`
-and the binaries at `https://vulnpocalypse.ch/dl/collector/0.3.0/`. Before 0.3.0 it was named
+The code here is the code of the released collector 0.4.0: the image `ghcr.io/cdutsov/vulnpocalypse/collector:0.4.0`
+and the binaries at `https://vulnpocalypse.ch/dl/collector/0.4.0/`. Before 0.3.0 it was named
 vulnpocalypse-agent (image `ghcr.io/cdutsov/vulnpocalypse/agent`); `install.sh --update` moves a server from those
 names.
 

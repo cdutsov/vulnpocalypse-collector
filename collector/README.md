@@ -134,6 +134,8 @@ when a run was killed):
 | `sshd -T` (on RHEL 8 with the options of the crypto policy, as the sshd service gets them) | the effective SSH settings (after `Include` files and defaults) |
 | `nft list ruleset`, `iptables-save` | whether incoming traffic is filtered (`net.firewall`) |
 | `ss -Hltunpe` | the process names of listening sockets |
+| `awk` on `/proc/<pid>/maps` of each process with the root directory of PID 1 (not those of containers) | the paths of the files each program has loaded, with `(deleted)` for a file an update replaced (`maps.txt`; the collector in its container may not read the maps of other processes) |
+| `rpm -qa --qf '[%{FILEMODES}\t%{FILEUSERNAME}\t%{FILENAMES}\t%{=NAME}\n]'`, filtered by `awk` | on RPM systems: the packages of those files and of the setuid-root files (`rpm-owners.txt`; dpkg and apk databases the collector reads itself) |
 | `apt-get -s -o Debug::NoLocking=1 dist-upgrade`, `dnf -C -q check-update`, `dnf -C -q updateinfo list --security`, `apk version -l '<'` | waiting updates, from the local package lists (no download) |
 | `cp /run/reboot-required*` | the reboot flag of Debian and Ubuntu |
 | `docker ps`, `docker inspect --format …`, `docker info`, `docker image inspect --format …` | container settings (only the fields the checks read: no environment variables, commands or labels), image ids |
@@ -218,6 +220,8 @@ kept or sent), and reading package databases and `/usr` files that are not world
 | `/usr`, `/var/lib/dpkg`, `/var/lib/rpm`, `/lib/apk/db` | the host package list (Trivy; every other path is skipped, and so is `/usr/local/lib/vulnpocalypse`, the collector itself) |
 | `/proc/sys/kernel/osrelease`, `/usr/lib/modules`, `/lib/modules` | running and installed kernels |
 | `/proc/1/net/{tcp,tcp6,udp,udp6}`, `/proc/*/fd` (links only), `/proc/*/comm` | listening sockets and their process names |
+| `maps.txt` of `run.sh` (or `/proc/<pid>/maps` when the collector runs as root without it), `/proc/<pid>/comm`, `/proc/<pid>/cgroup`, `/var/lib/dpkg/info/*.list`, `/lib/apk/db/installed` | the running programs: name, systemd unit, the OS packages of the files they have loaded, replaced files (`runtime`, `host.restart_needed`) |
+| file modes in `/usr/bin`, `/usr/sbin`, `/usr/local/bin`, `/usr/local/sbin`, `/usr/libexec` (3 levels), `/usr/lib` and `/usr/lib64` (2 levels) | setuid-root programs (`runtime`; contents are not read) |
 | `/proc/uptime`, `/proc/cpuinfo` (the `hypervisor` flag), `/sys/class/dmi/id/sys_vendor`, `product_name` | uptime, virtualization |
 | `/etc/ssh/sshd_config` and its `Include` files | SSH checks, and where a setting comes from |
 | `/etc/passwd`, `/etc/shadow`, `/etc/group` | `users.uid0`, `users.empty_password`, group names for file modes |
@@ -254,6 +258,14 @@ with `Authorization: Bearer <KEY>`. The collector tries again up to 3 times on n
 - `listening`: sockets on addresses other than loopback: protocol, address, port, process name
 - `containers`: name, image, privileged, Docker socket, host network, host PID namespace, user, added
   capabilities, published ports
+- `runtime`: the programs that run on the host outside containers, one row per program and systemd unit:
+  process name, unit, program path, number of processes, whether it listens on a public or wildcard
+  address (`public`) or only on loopback and private ones (`local`) and on which ports, the OS packages of the
+  program files and libraries it has loaded, its loaded program files outside OS packages, and the loaded
+  files that an update replaced; the setuid-root programs with their packages. The service ranks the
+  findings of code that runs on a public port first within each rank, and keeps the findings of an updated
+  package open until the programs that run the old files restart. Left out when the loaded files could not
+  be read.
 - `errors`: what could not be collected
 
 Example (shortened):
@@ -283,7 +295,8 @@ Example (shortened):
 
 ### Never collected
 
-File contents beyond the one matched setting, environment variables, process arguments, secrets and keys,
+File contents beyond the one matched setting, the memory of processes (only the paths of their loaded files),
+environment variables, process arguments, secrets and keys,
 password hashes, the list of accounts (only the accounts a failing check names), shell history, logs, and
 IP addresses: a socket, a port or a dockerd `tcp://` setting bound to a specific address is reported by its
 kind (`ipv4-public`, `ipv4-private`, `ipv6-link-local`, ...); the wildcard addresses `0.0.0.0` and `::` and

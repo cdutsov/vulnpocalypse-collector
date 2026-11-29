@@ -27,7 +27,7 @@ STATE=${VULNPOCALYPSE_STATE:-/var/lib/vulnpocalypse}
 # Docker mode: the collector image by its digest, so the registry cannot hand out
 # other content. collector/build.sh writes the digest at release; the registry
 # name registry.invalid is a placeholder until the image is published.
-IMAGE=${VULNPOCALYPSE_IMAGE:-ghcr.io/cdutsov/vulnpocalypse/collector:0.3.0@sha256:8c149a4cb11ab88ab8c428b66379aa38dd65626ec8f202b5af3d46f800a45cef}
+IMAGE=${VULNPOCALYPSE_IMAGE:-ghcr.io/cdutsov/vulnpocalypse/collector:0.4.0@sha256:4d3b09c766bddc19d67f09cdc5c462efcc24e3d5eda32bac3ad502ba5a5576d7}
 CONTAINER=${VULNPOCALYPSE_CONTAINER:-vulnpocalypse-collector}
 setting() { sed -n "s/^$1=//p" "$CONF" 2>/dev/null | tail -n 1 | tr -d "\"'"; }
 has() { command -v "$1" >/dev/null 2>&1; }
@@ -192,6 +192,27 @@ read_host() {
 	has iptables-save && iptables-save >"$H/iptables.txt" 2>/dev/null
 	# listening sockets with process names (a container cannot see the names)
 	has ss && ss -Hltunpe >"$H/ss.txt" 2>/dev/null
+	# the files each program of the host has loaded, paths only ("PID<TAB>path",
+	# " (deleted)" when an update replaced the file): which packages run, and
+	# which programs need a restart. Processes with another root directory
+	# (containers, chroots) are left out.
+	for p in /proc/[0-9]*; do
+		[ "${p#/proc/}" = "$$" ] && continue
+		# shellcheck disable=SC3013 # -ef: dash, bash and busybox sh have it
+		[ "$p/root" -ef /proc/1/root ] || continue
+		awk -v p="${p#/proc/}" '$6 ~ /^\// { f = $6; for (i = 7; i <= NF; i++) f = f " " $i; if (!(f in s)) { s[f]; print p "\t" f } }' "$p/maps" 2>/dev/null
+	done >"$H/maps.txt"
+	# RPM: the packages of those files and of the setuid-root files (the
+	# collector reads dpkg and apk databases itself), each path also in its
+	# other form (/usr/lib64/libc.so.6 and /lib64/libc.so.6: RPM lists either)
+	if has rpm && [ -s "$H/maps.txt" ]; then
+		cut -f2 "$H/maps.txt" | sed 's/ (deleted)$//' |
+			sed -n -e p -e 's#^/usr/#/#p' -e t -e 's#^/#/usr/#p' | sort -u >"$H/rpm-paths.txt"
+		# FILEMODES is decimal: 2048 is the setuid bit
+		rpm -qa --qf '[%{FILEMODES}\t%{FILEUSERNAME}\t%{FILENAMES}\t%{=NAME}\n]' 2>/dev/null |
+			awk -F '\t' 'NR == FNR { want[$0]; next } $3 in want || (int($1 / 2048) % 2 && $2 == "root") { print $3 "\t" $4 }' "$H/rpm-paths.txt" - >"$H/rpm-owners.txt"
+		rm -f "$H/rpm-paths.txt"
+	fi
 	# upgradable packages from the local package lists: no download, no lock
 	if has apt-get; then
 		apt-get -s -o Debug::NoLocking=1 dist-upgrade >"$H/apt-upgrade.txt" 2>/dev/null

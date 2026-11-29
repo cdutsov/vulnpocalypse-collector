@@ -61,6 +61,14 @@ func TestReportHidesAddresses(t *testing.T) {
 	}
 	NameFromSS(`tcp   LISTEN 0      128          0.0.0.0:22        0.0.0.0:*    users:(("sshd",pid=812,fd=3)) ino:1001 sk:1 <->
 tcp   LISTEN 0      4096         203.0.113.53:53 0.0.0.0:*    users:(("named",pid=99,fd=20),("named",pid=99,fd=21)) ino:1003 sk:2 <->`, socks)
+	if len(socks[0].PIDs) != 1 || socks[0].PIDs[0] != 812 {
+		t.Errorf("pids of sshd %v", socks[0].PIDs)
+	}
+	for _, s := range socks {
+		if s.Port == 53 && (len(s.PIDs) != 1 || s.PIDs[0] != 99) {
+			t.Errorf("pids of named %v (one pid with two fds)", s.PIDs)
+		}
+	}
 	rows := Report(socks)
 	want := map[string]bool{"tcp|0.0.0.0|22|sshd": true, "tcp|ipv4-public|53|named": true, "tcp6|::|443|": true, "udp|0.0.0.0|68|": true}
 	if len(rows) != len(want) {
@@ -93,8 +101,12 @@ func TestClass(t *testing.T) {
 func TestNameFromProc(t *testing.T) {
 	r := testroot.New(t).File("proc/812/comm", "sshd\n").Link("proc/812/fd/3", "socket:[1001]").Link("proc/812/fd/4", "/dev/null")
 	socks := []Socket{{Proto: "tcp", Addr: netip.IPv4Unspecified(), Port: 22, Inode: 1001}}
+	r.File("proc/813/comm", "sshd\n").Link("proc/813/fd/3", "socket:[1001]")
 	NameFromProc(hostfs.New(r.Dir), socks)
 	if socks[0].Process != "sshd" {
 		t.Errorf("got %q", socks[0].Process)
+	}
+	if len(socks[0].PIDs) != 2 || socks[0].PIDs[0] != 812 || socks[0].PIDs[1] != 813 {
+		t.Errorf("pids %v", socks[0].PIDs)
 	}
 }

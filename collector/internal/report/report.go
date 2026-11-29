@@ -15,7 +15,43 @@ type Report struct {
 	Checks      []Check     `json:"checks"`
 	Listening   []Listener  `json:"listening"`
 	Containers  []Container `json:"containers"`
+	Runtime     *Runtime    `json:"runtime,omitempty"` // nil when the running programs could not be read
 	Errors      []string    `json:"errors"`
+}
+
+// Runtime is what runs on the host outside containers (package procs): the
+// service ranks the findings of code that runs, and of code that answers on
+// the network, first.
+type Runtime struct {
+	Source    string    `json:"source"` // proc (read by the collector) or wrapper (maps.txt of run.sh)
+	Processes []Process `json:"processes"`
+	Setuid    []Setuid  `json:"setuid"`
+}
+
+// Process is one program that runs: the processes of one executable in one
+// systemd unit.
+type Process struct {
+	Name     string   `json:"name"`           // comm of the first process
+	Unit     string   `json:"unit,omitempty"` // nginx.service, session-3.scope, user@1000.service, init.scope
+	Exe      string   `json:"exe"`
+	Count    int      `json:"count"`
+	Listen   string   `json:"listen,omitempty"` // public (a wildcard or public address), local (loopback or private), empty: none
+	Ports    []int    `json:"ports,omitempty"`
+	Packages []string `json:"packages"`        // OS packages with a loaded program file or library
+	Files    []string `json:"files,omitempty"` // the program and loaded libraries outside OS packages
+	Stale    []Stale  `json:"stale,omitempty"` // loaded files that were replaced or deleted since the start
+}
+
+// Stale is a loaded file that an update replaced while the program ran.
+type Stale struct {
+	Path    string `json:"path"`
+	Package string `json:"package,omitempty"`
+}
+
+// Setuid is a setuid-root program in the system directories.
+type Setuid struct {
+	Path    string `json:"path"`
+	Package string `json:"package,omitempty"`
 }
 
 type Collector struct {

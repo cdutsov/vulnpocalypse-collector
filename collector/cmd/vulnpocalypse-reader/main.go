@@ -1,9 +1,10 @@
 //go:build js && wasm
 
-// This entry point runs in the isolated browser reader and does not use HTTP.
+// This entry point runs in the isolated browser reader.
 package main
 
 import (
+	"context"
 	"crypto/ecdh"
 	"crypto/rand"
 	"encoding/base64"
@@ -47,7 +48,7 @@ func open(args []js.Value) ([]byte, error) {
 	if err := json.Unmarshal(evidenceData, &evidence); err != nil {
 		return nil, err
 	}
-	if err := policy.Verify(nonce, evidence); err != nil {
+	if err := policy.Verify(context.Background(), nonce, evidence); err != nil {
 		return nil, err
 	}
 	key, err := read(3, 32)
@@ -79,12 +80,22 @@ func generateKey(_ js.Value, _ []js.Value) any {
 
 func main() {
 	fn := js.FuncOf(func(_ js.Value, args []js.Value) any {
-		plaintext, err := open(args)
-		if err != nil {
-			return map[string]any{"error": err.Error()}
-		}
-		defer clear(plaintext)
-		return map[string]any{"report": string(plaintext)}
+		execute := js.FuncOf(func(_ js.Value, callbacks []js.Value) any {
+			resolve := callbacks[0]
+			// Release the browser event loop so Fetch can complete during verification.
+			go func() {
+				plaintext, err := open(args)
+				if err != nil {
+					resolve.Invoke(map[string]any{"error": err.Error()})
+					return
+				}
+				defer clear(plaintext)
+				resolve.Invoke(map[string]any{"report": string(plaintext)})
+			}()
+			return nil
+		})
+		defer execute.Release()
+		return js.Global().Get("Promise").New(execute)
 	})
 	js.Global().Set("vulnpocalypseOpen", fn)
 	js.Global().Set("vulnpocalypseGenerateKey", js.FuncOf(generateKey))

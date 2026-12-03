@@ -2,6 +2,7 @@ package confidential
 
 import (
 	"bytes"
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/sha512"
@@ -22,7 +23,8 @@ const reportSize = 1184
 // Policy is installed locally. Endpoint responses supply evidence, never trust
 // roots, firmware requirements or the key of the person receiving findings.
 // The first worker uses Milan VCEK and an exact guest policy with debug and
-// migration disabled. The endorsement bundle can be replaced out of band.
+// migration disabled. The installed certificate enrolls the chip and its
+// issuer. Later certificates for that chip can come from AMD KDS.
 type Policy struct {
 	Endpoint    string `json:"endpoint"`
 	Measurement string `json:"measurement"`
@@ -34,9 +36,15 @@ type Policy struct {
 	VCEK        string `json:"vcek_pem"`
 
 	measurement []byte
-	chip        []byte
-	key         *ecdsa.PublicKey
-	tcb         [4]byte
+	ark         *x509.Certificate
+	ask         *x509.Certificate
+	installed   endorsement
+}
+
+type endorsement struct {
+	chip []byte
+	key  *ecdsa.PublicKey
+	tcb  [4]byte
 }
 
 type Evidence struct {
@@ -68,11 +76,12 @@ func ParsePolicy(data []byte) (*Policy, error) {
 			return nil, errors.New("invalid firmware patch level")
 		}
 	}
-	ark, err := certificate(p.ARK)
+	var err error
+	p.ark, err = certificate(p.ARK)
 	if err != nil {
 		return nil, fmt.Errorf("ARK: %w", err)
 	}
-	ask, err := certificate(p.ASK)
+	p.ask, err = certificate(p.ASK)
 	if err != nil {
 		return nil, fmt.Errorf("ASK: %w", err)
 	}
@@ -80,46 +89,55 @@ func ParsePolicy(data []byte) (*Policy, error) {
 	if err != nil {
 		return nil, fmt.Errorf("VCEK: %w", err)
 	}
+	p.installed, err = p.endorsement(vcek)
+	if err != nil {
+		return nil, err
+	}
+	return &p, nil
+}
+
+func (p *Policy) endorsement(vcek *x509.Certificate) (endorsement, error) {
+	var result endorsement
 	roots, intermediates := x509.NewCertPool(), x509.NewCertPool()
-	roots.AddCert(ark)
-	intermediates.AddCert(ask)
+	roots.AddCert(p.ark)
+	intermediates.AddCert(p.ask)
 	chains, err := vcek.Verify(x509.VerifyOptions{Roots: roots, Intermediates: intermediates, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageAny}})
 	if err != nil {
-		return nil, fmt.Errorf("VCEK certificate chain: %w", err)
+		return result, fmt.Errorf("VCEK certificate chain: %w", err)
 	}
-	if !slices.ContainsFunc(chains, func(c []*x509.Certificate) bool { return len(c) == 3 && c[1].Equal(ask) }) {
-		return nil, errors.New("VCEK chain must include the installed ASK")
+	if !slices.ContainsFunc(chains, func(c []*x509.Certificate) bool { return len(c) == 3 && c[1].Equal(p.ask) }) {
+		return result, errors.New("VCEK chain must include the installed ASK")
 	}
 	key, ok := vcek.PublicKey.(*ecdsa.PublicKey)
 	if !ok || key.Curve != elliptic.P384() || vcek.IsCA {
-		return nil, errors.New("invalid VCEK public key")
+		return result, errors.New("invalid VCEK public key")
 	}
-	p.key = key
+	result.key = key
 	product, err := parseExtension[string](vcek, asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 3704, 1, 2})
 	if err != nil || len(product) < 6 || product[:6] != "Milan-" {
-		return nil, errors.New("policy requires a Milan VCEK")
+		return result, errors.New("policy requires a Milan VCEK")
 	}
 	chipOID := asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 3704, 1, 4}
-	p.chip, _ = parseExtension[[]byte](vcek, chipOID)
-	if len(p.chip) != 64 {
+	result.chip, _ = parseExtension[[]byte](vcek, chipOID)
+	if len(result.chip) != 64 {
 		// Early Milan certificates use a raw HWID instead of an ASN.1 octet string.
 		for _, ext := range vcek.Extensions {
 			if ext.Id.Equal(chipOID) && len(ext.Value) == 64 {
-				p.chip = ext.Value
+				result.chip = ext.Value
 			}
 		}
 	}
-	if len(p.chip) != 64 {
-		return nil, errors.New("invalid VCEK chip ID")
+	if len(result.chip) != 64 {
+		return result, errors.New("invalid VCEK chip ID")
 	}
 	for i, n := range [4]int{1, 2, 3, 8} {
 		value, err := parseExtension[int](vcek, asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 3704, 1, 3, n})
-		if err != nil || value < p.MinimumTCB[i] || value > 255 {
-			return nil, errors.New("VCEK does not meet minimum firmware levels")
+		if err != nil || value < 0 || value > 255 {
+			return result, errors.New("invalid VCEK patch level")
 		}
-		p.tcb[i] = byte(value)
+		result.tcb[i] = byte(value)
 	}
-	return &p, nil
+	return result, nil
 }
 
 func parseExtension[T any](c *x509.Certificate, oid asn1.ObjectIdentifier) (T, error) {
@@ -149,9 +167,13 @@ func (p *Policy) RequireProduction() error {
 	return nil
 }
 
-func (p *Policy) Verify(nonce []byte, e Evidence) error {
+func (p *Policy) Verify(ctx context.Context, nonce []byte, e Evidence) error {
+	return p.verify(ctx, nonce, e, fetchVCEK)
+}
+
+func (p *Policy) verify(ctx context.Context, nonce []byte, e Evidence, fetch func(context.Context, string) ([]byte, error)) error {
 	r := e.Report
-	if len(r) != reportSize || len(nonce) != 32 || len(e.Key) != 32 || len(e.SigningKey) != 32 || p.key == nil {
+	if len(r) != reportSize || len(nonce) != 32 || len(e.Key) != 32 || len(e.SigningKey) != 32 || p.installed.key == nil {
 		return errors.New("invalid attestation lengths")
 	}
 	if binary.LittleEndian.Uint32(r) != 5 || r[0x188] != 25 || r[0x189] != 1 ||
@@ -159,14 +181,16 @@ func (p *Policy) Verify(nonce []byte, e Evidence) error {
 		binary.LittleEndian.Uint32(r[0x34:]) != 1 || binary.LittleEndian.Uint32(r[0x48:])&^uint32(1) != 0 {
 		return errors.New("unexpected SNP report version, processor or guest policy")
 	}
-	if !bytes.Equal(r[0x90:0xc0], p.measurement) || !bytes.Equal(r[0x1a0:0x1e0], p.chip) {
+	if !bytes.Equal(r[0x90:0xc0], p.measurement) || !bytes.Equal(r[0x1a0:0x1e0], p.installed.chip) {
 		return errors.New("unexpected worker measurement or chip")
 	}
+	var reported [4]byte
 	for i, offset := range [4]int{0, 1, 6, 7} {
-		if r[0x180+offset] != p.tcb[i] {
-			return errors.New("reported firmware differs from VCEK")
+		reported[i] = r[0x180+offset]
+		if reported[i] < p.installed.tcb[i] {
+			return errors.New("reported firmware is older than the installed VCEK")
 		}
-		for _, base := range []int{0x38, 0x1e0, 0x1f0} {
+		for _, base := range []int{0x38, 0x180, 0x1e0, 0x1f0} {
 			if int(r[base+offset]) < p.MinimumTCB[i] {
 				return errors.New("worker firmware is below the policy minimum")
 			}
@@ -185,8 +209,16 @@ func (p *Policy) Verify(nonce []byte, e Evidence) error {
 	if !bytes.Equal(h.Sum(nil), r[0x50:0x90]) {
 		return errors.New("attestation challenge or key differs")
 	}
+	key := p.installed.key
+	if reported != p.installed.tcb {
+		var err error
+		key, err = p.refreshedSigningKey(ctx, reported, fetch)
+		if err != nil {
+			return err
+		}
+	}
 	signed := sha512.Sum384(r[:0x2a0])
-	if !ecdsa.Verify(p.key, signed[:], littleInt(r[0x2a0:0x2e8]), littleInt(r[0x2e8:0x330])) {
+	if !ecdsa.Verify(key, signed[:], littleInt(r[0x2a0:0x2e8]), littleInt(r[0x2e8:0x330])) {
 		return errors.New("invalid AMD report signature")
 	}
 	return nil

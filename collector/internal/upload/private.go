@@ -60,7 +60,7 @@ func (c Client) Attest(ctx context.Context, policy *confidential.Policy) (confid
 	if err := json.Unmarshal(body, &evidence); err != nil {
 		return confidential.Evidence{}, err
 	}
-	if err := policy.Verify(cn, evidence); err != nil {
+	if err := policy.Verify(ctx, cn, evidence); err != nil {
 		return confidential.Evidence{}, err
 	}
 	return evidence, nil

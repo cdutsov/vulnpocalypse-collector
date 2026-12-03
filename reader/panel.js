@@ -146,7 +146,7 @@ form.addEventListener("submit", async event => {
       credentials: "omit", redirect: "error", cache: "no-store", signal: AbortSignal.timeout(15000),
     }), 8192);
     const ciphertext = await download();
-    const result = globalThis.vulnpocalypseOpen(policy, nonce, evidence, key, ciphertext);
+    const result = await globalThis.vulnpocalypseOpen(policy, nonce, evidence, key, ciphertext);
     if (result.error) throw new Error(result.error);
     render(JSON.parse(result.report));
     status.textContent = "Worker and report signature verified.";

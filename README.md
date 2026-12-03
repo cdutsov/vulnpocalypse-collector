@@ -16,16 +16,11 @@ The collector does not open a port and does not take commands from the service.
 - `schema/`: the report format (JSON Schema), the catalog of the checks and examples of the answers of the upload
   API.
 
-The code here is the code of the released collector 0.4.0: the image `ghcr.io/cdutsov/vulnpocalypse/collector:0.4.0`
-and the binaries at `https://vulnpocalypse.ch/dl/collector/0.4.0/`. Before 0.3.0 it was named
-vulnpocalypse-agent (image `ghcr.io/cdutsov/vulnpocalypse/agent`); `install.sh --update` moves a server from those
-names.
+This branch contains the confidential collector prerelease 0.5.1 and Vulnpocalypse Reader 0.1.1. The collector verifies fresh AMD attestation before encrypting an inventory. If the enrolled chip reports a new firmware version, the collector and reader fetch the matching certificate from AMD and verify it against the installed policy.
 
 ## Install
 
-Follow https://vulnpocalypse.ch/install: download `install.sh`, read it, run it with a collector key. An AI
-assistant can install it through the MCP server of Vulnpocalypse:
-https://vulnpocalypse.ch/guides/mcp-server.
+Use the [confidential collector release](https://github.com/cdutsov/vulnpocalypse-collector/releases/tag/v0.5.1) with a Vulnpocalypse deployment configured for confidential reports. Install the approved attestation policy before connecting the collector. The [signed reader release](https://github.com/cdutsov/vulnpocalypse-worker-boot/releases/tag/reader-0.1.1) opens the encrypted findings alongside the dashboard.
 
 ## Build and test
 

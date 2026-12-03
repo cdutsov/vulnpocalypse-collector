@@ -39,13 +39,13 @@
 # removes those files; --uninstall removes them too.
 set -eu
 
-VERSION=0.5.0
+VERSION=0.5.1
 URL=https://vulnpocalypse.invalid                    # the service; the site fills it in
 DOWNLOAD=https://vulnpocalypse.invalid/dl/collector      # where the collector binaries are served
 # Docker mode: the image by its digest (collector/build.sh writes it; registry.invalid is a placeholder)
-IMAGE=ghcr.io/cdutsov/vulnpocalypse/collector:0.5.0@sha256:741a23207f690460f5a3914593cb9935779a6ed714ff463da5f2a0eaaaf07dc1
-COLLECTOR_SHA256_amd64=59016282549505f8abf63e52c50d694d058334a0bf334164f4580b6b0dcfb4b4
-COLLECTOR_SHA256_arm64=a950c228b162a4573c5baed0fcc054e9b69fa0c318004f129727070aeb229a98
+IMAGE=ghcr.io/cdutsov/vulnpocalypse/collector:0.5.1@sha256:84faaf31876cc05918ff4454112b03f0a867da8a3a9e3ce5e79bc0ee69be5533
+COLLECTOR_SHA256_amd64=61098d760c98252678c70de88e96710edf09bde32a6537e434bc1dab615b6293
+COLLECTOR_SHA256_arm64=c5f1bf09c05f62b6f6add08a7c3d1454363c881749ed06bc7b3531a92e5a1886
 TRIVY_VERSION=0.76.2                               # from github.com/aquasecurity/trivy releases
 TRIVY_SHA256_amd64=bc0fc726e017b8927a62b2d3531d7a84ee01769daf5c99ed866dced54089fdbf
 TRIVY_SHA256_arm64=ab9d51f86e6a5fb936f605faff6b593ac51bc378fff4d3e8b9d58358b9c367c3
@@ -395,7 +395,7 @@ POLICY=/etc/vulnpocalypse/attestation-policy.json
 # Docker mode: the collector image by its digest, so the registry cannot hand out
 # other content. collector/build.sh writes the digest at release; the registry
 # name registry.invalid is a placeholder until the image is published.
-IMAGE=${VULNPOCALYPSE_IMAGE:-ghcr.io/cdutsov/vulnpocalypse/collector:0.5.0@sha256:741a23207f690460f5a3914593cb9935779a6ed714ff463da5f2a0eaaaf07dc1}
+IMAGE=${VULNPOCALYPSE_IMAGE:-ghcr.io/cdutsov/vulnpocalypse/collector:0.5.1@sha256:84faaf31876cc05918ff4454112b03f0a867da8a3a9e3ce5e79bc0ee69be5533}
 CONTAINER=${VULNPOCALYPSE_CONTAINER:-vulnpocalypse-collector}
 setting() { sed -n "s/^$1=//p" "$CONF" 2>/dev/null | tail -n 1 | tr -d "\"'"; }
 has() { command -v "$1" >/dev/null 2>&1; }

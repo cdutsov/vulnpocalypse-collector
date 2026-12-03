@@ -2,6 +2,7 @@ package confidential
 
 import (
 	"bytes"
+	"context"
 	"crypto/ecdh"
 	"crypto/ecdsa"
 	"crypto/ed25519"
@@ -16,8 +17,10 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"math/big"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -119,8 +122,9 @@ func TestAttestationPolicy(t *testing.T) {
 		extension("Milan-B1", 2), extension(chip, 4), extension(1, 3, 1),
 		extension(2, 3, 2), extension(3, 3, 3), extension(4, 3, 8),
 	})
-	raw, err := json.Marshal(Policy{Endpoint: "https://example.invalid", Measurement: hex.EncodeToString(measurement),
-		MinimumTCB: minimum, Mitigation: 1, Recipient: make([]byte, 32), ARK: arkPEM, ASK: askPEM, VCEK: vcekPEM})
+	config := Policy{Endpoint: "https://example.invalid", Measurement: hex.EncodeToString(measurement),
+		MinimumTCB: minimum, Mitigation: 1, Recipient: make([]byte, 32), ARK: arkPEM, ASK: askPEM, VCEK: vcekPEM}
+	raw, err := json.Marshal(config)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -146,8 +150,97 @@ func TestAttestationPolicy(t *testing.T) {
 	h.Write(e.Key)
 	h.Write(e.SigningKey)
 	copy(report[0x50:], h.Sum(nil))
+	signEvidence(t, report, signer)
+	if err := p.Verify(t.Context(), nonce, e); err != nil {
+		t.Fatal(err)
+	}
+	for _, off := range []int{8, 0x50, 0x90, 0x1a0, 0x186, 0x200, 0x2a0} {
+		report[off] ^= 1
+		if err := p.Verify(t.Context(), nonce, e); err == nil {
+			t.Errorf("accepted changed evidence at %x", off)
+		}
+		report[off] ^= 1
+	}
+	nonce[0] ^= 1
+	if p.Verify(t.Context(), nonce, e) == nil {
+		t.Fatal("accepted stale attestation")
+	}
+	nonce[0] ^= 1
+
+	t.Run("refresh VCEK after firmware update", func(t *testing.T) {
+		config.MinimumTCB = []int{1, 2, 4, 4}
+		newPolicy, err := json.Marshal(config)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p, err := ParsePolicy(newPolicy)
+		if err != nil {
+			t.Fatal(err)
+		}
+		updatedCert := func(id int64, signer *ecdsa.PrivateKey, issuer *x509.Certificate, chip []byte, snp int) (*ecdsa.PrivateKey, []byte) {
+			key, cert, _ := cert(id, false, signer, issuer, []pkix.Extension{
+				extension("Milan-B1", 2), extension(chip, 4), extension(1, 3, 1),
+				extension(2, 3, 2), extension(snp, 3, 3), extension(4, 3, 8),
+			})
+			return key, cert.Raw
+		}
+		updatedKey, updatedDER := updatedCert(4, askKey, ask, chip, 4)
+		_, wrongChip := updatedCert(5, askKey, ask, bytes.Repeat([]byte{9}, 64), 4)
+		_, wrongIssuer := updatedCert(6, rootKey, ark, chip, 4)
+		_, wrongTCB := updatedCert(7, askKey, ask, chip, 5)
+
+		neverFetch := func(context.Context, string) ([]byte, error) {
+			t.Fatal("made a certificate request for ineligible evidence")
+			return nil, nil
+		}
+		if err := p.verify(t.Context(), nonce, e, neverFetch); err == nil {
+			t.Fatal("accepted the enrolled certificate's older firmware under the new minimum")
+		}
+		e.Report = slices.Clone(e.Report)
+		for _, off := range []int{0x38, 0x180, 0x1e0, 0x1f0} {
+			e.Report[off+6] = 4
+		}
+		signEvidence(t, e.Report, updatedKey)
+		wantURL := "https://kdsintf.amd.com/vcek/v1/Milan/" + hex.EncodeToString(chip) + "?blSPL=1&snpSPL=4&teeSPL=2&ucodeSPL=4"
+		lookup := func(der []byte, err error) func(context.Context, string) ([]byte, error) {
+			return func(_ context.Context, endpoint string) ([]byte, error) {
+				if endpoint != wantURL {
+					t.Fatalf("certificate URL = %q, want %q", endpoint, wantURL)
+				}
+				return der, err
+			}
+		}
+		if err := p.verify(t.Context(), nonce, e, lookup(updatedDER, nil)); err != nil {
+			t.Fatal(err)
+		}
+		for _, der := range [][]byte{wrongChip, wrongIssuer, wrongTCB, []byte("not a certificate")} {
+			if err := p.verify(t.Context(), nonce, e, lookup(der, nil)); err == nil {
+				t.Fatal("accepted an invalid replacement certificate")
+			}
+		}
+		unavailable := errors.New("certificate service unavailable")
+		if err := p.verify(t.Context(), nonce, e, lookup(nil, unavailable)); !errors.Is(err, unavailable) {
+			t.Fatalf("certificate service error = %v", err)
+		}
+		for _, offset := range []int{0x3e, 0x90, 0x1a0, 0x200} {
+			previous := e.Report[offset]
+			e.Report[offset] = 0
+			if err := p.verify(t.Context(), nonce, e, neverFetch); err == nil {
+				t.Fatalf("accepted changed evidence at %x", offset)
+			}
+			e.Report[offset] = previous
+		}
+		e.Report[0x2a0] ^= 1
+		if err := p.verify(t.Context(), nonce, e, lookup(updatedDER, nil)); err == nil || !strings.Contains(err.Error(), "signature") {
+			t.Fatalf("invalid report signature error = %v", err)
+		}
+	})
+}
+
+func signEvidence(t *testing.T, report []byte, key *ecdsa.PrivateKey) {
+	t.Helper()
 	digest := sha512.Sum384(report[:0x2a0])
-	r, s, err := ecdsa.Sign(rand.Reader, signer, digest[:])
+	r, s, err := ecdsa.Sign(rand.Reader, key, digest[:])
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -155,19 +248,5 @@ func TestAttestationPolicy(t *testing.T) {
 		b := value.FillBytes(make([]byte, 48))
 		slices.Reverse(b)
 		copy(report[0x2a0+72*i:], b)
-	}
-	if err := p.Verify(nonce, e); err != nil {
-		t.Fatal(err)
-	}
-	for _, off := range []int{8, 0x50, 0x90, 0x1a0, 0x186, 0x200, 0x2a0} {
-		report[off] ^= 1
-		if err := p.Verify(nonce, e); err == nil {
-			t.Errorf("accepted changed evidence at %x", off)
-		}
-		report[off] ^= 1
-	}
-	nonce[0] ^= 1
-	if p.Verify(nonce, e) == nil {
-		t.Fatal("accepted stale attestation")
 	}
 }

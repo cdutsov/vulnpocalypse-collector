@@ -28,7 +28,7 @@ POLICY=/etc/vulnpocalypse/attestation-policy.json
 # Docker mode: the collector image by its digest, so the registry cannot hand out
 # other content. collector/build.sh writes the digest at release; the registry
 # name registry.invalid is a placeholder until the image is published.
-IMAGE=${VULNPOCALYPSE_IMAGE:-ghcr.io/cdutsov/vulnpocalypse/collector:0.5.0@sha256:741a23207f690460f5a3914593cb9935779a6ed714ff463da5f2a0eaaaf07dc1}
+IMAGE=${VULNPOCALYPSE_IMAGE:-ghcr.io/cdutsov/vulnpocalypse/collector:0.5.1@sha256:84faaf31876cc05918ff4454112b03f0a867da8a3a9e3ce5e79bc0ee69be5533}
 CONTAINER=${VULNPOCALYPSE_CONTAINER:-vulnpocalypse-collector}
 setting() { sed -n "s/^$1=//p" "$CONF" 2>/dev/null | tail -n 1 | tr -d "\"'"; }
 has() { command -v "$1" >/dev/null 2>&1; }

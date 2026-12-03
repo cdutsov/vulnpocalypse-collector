@@ -1,0 +1,15 @@
+{
+  "manifest_version": 3,
+  "name": "Vulnpocalypse Reader",
+  "description": "Verify the worker and open encrypted security reports alongside the dashboard.",
+  "version": "0.1.0",
+  "minimum_chrome_version": "114",
+  "permissions": ["sidePanel", "activeTab"],
+  "host_permissions": ["https://vulnpocalypse.ch/*", "http://68.164.5.122/*"],
+  "side_panel": {"default_path": "panel.html"},
+  "action": {"default_title": "Open Vulnpocalypse Reader"},
+  "background": {"service_worker": "background.js"},
+  "content_security_policy": {
+    "extension_pages": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self' https://vulnpocalypse.ch http://68.164.5.122:18429; object-src 'none'; frame-src 'none'; base-uri 'none'"
+  }
+}

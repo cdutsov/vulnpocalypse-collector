@@ -26,9 +26,9 @@ import (
 
 // options are the command line settings.
 type options struct {
-	root, input, config, state, trivy, mode, output string
-	dryRun, explain, noSBOM                         bool
-	timeLimit                                       time.Duration
+	root, input, config, state, trivy, mode, output, policy string
+	dryRun, explain, noSBOM                                 bool
+	timeLimit                                               time.Duration
 }
 
 // timing records how long a package list took, for the summary.

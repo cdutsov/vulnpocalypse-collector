@@ -87,6 +87,10 @@ func errRedirect(*http.Request, []*http.Request) error { return http.ErrUseLastR
 // the tries: the error says when to send again. It does not follow
 // redirects, and a 2xx answer counts only when it names the stored report.
 func (c Client) Send(ctx context.Context, gz []byte) (*Response, error) {
+	return c.send(ctx, "/api/v1/reports", "gzip", gz)
+}
+
+func (c Client) send(ctx context.Context, path, encoding string, body []byte) (*Response, error) {
 	if err := CheckURL(c.URL); err != nil {
 		return nil, err
 	}
@@ -116,7 +120,7 @@ func (c Client) Send(ctx context.Context, gz []byte) (*Response, error) {
 	if sleep == nil {
 		sleep = time.Sleep
 	}
-	url := c.URL + "/api/v1/reports"
+	url := c.URL + path
 	var lastErr error
 	for attempt := 0; attempt <= retries; attempt++ {
 		if attempt > 0 {
@@ -124,15 +128,17 @@ func (c Client) Send(ctx context.Context, gz []byte) (*Response, error) {
 			sleep(wait)
 			wait *= 2
 		}
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(gz))
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
 		if err != nil {
 			return nil, err
 		}
 		req.Header.Set("Authorization", "Bearer "+c.Key)
 		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("Content-Encoding", "gzip")
+		if encoding != "" {
+			req.Header.Set("Content-Encoding", encoding)
+		}
 		req.Header.Set("User-Agent", c.UserAgent)
-		hostfs.Say("POST %s (%d bytes gzip)", url, len(gz))
+		hostfs.Say("POST %s (%d bytes)", url, len(body))
 		resp, err := hc.Do(req)
 		if err != nil {
 			lastErr = err

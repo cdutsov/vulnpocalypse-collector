@@ -2,9 +2,7 @@ package main
 
 import (
 	"bytes"
-	"compress/gzip"
 	"encoding/json"
-	"io"
 	"net"
 	"net/http"
 	"os"
@@ -103,21 +101,15 @@ func TestChecksCommand(t *testing.T) {
 	}
 }
 
-func TestSendUploadsAndKeepsACopy(t *testing.T) {
-	ln, err := net.Listen("tcp", "127.0.0.1:18432")
+func TestSendRequiresPolicyBeforeNetwork(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
-		ln, err = net.Listen("tcp", "127.0.0.1:0")
-		if err != nil {
-			t.Fatal(err)
-		}
+		t.Fatal(err)
 	}
-	var got []byte
-	var auth string
-	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		auth = r.Header.Get("Authorization")
-		zr, _ := gzip.NewReader(r.Body)
-		got, _ = io.ReadAll(zr)
-		io.WriteString(w, `{"id":1,"server":{"id":1,"uuid":"6f1d2c3a-8b7e-4f50-9a21-0c4d5e6f7a8b","name":"web one"},"dashboard_url":"https://vulnpocalypse.example/s/1"}`)
+	requests := make(chan struct{}, 1)
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requests <- struct{}{}
+		w.WriteHeader(http.StatusBadRequest)
 	})}
 	go srv.Serve(ln)
 	defer srv.Close()
@@ -128,28 +120,14 @@ func TestSendUploadsAndKeepsACopy(t *testing.T) {
 	state := filepath.Join(t.TempDir(), "state")
 	var stdout, stderr bytes.Buffer
 	code := run([]string{"send", "--no-sbom", "--root", root.Dir, "--input", in.Dir, "--state", state}, &stdout, &stderr)
-	if code != 0 {
+	if code != 1 || !strings.Contains(stderr.String(), "read attestation policy") {
 		t.Fatalf("exit %d: %s %s", code, stdout.String(), stderr.String())
 	}
-	if auth != "Bearer vp_agent_test" || !bytes.Contains(got, []byte(`"id":"6f1d2c3a-8b7e-4f50-9a21-0c4d5e6f7a8b","name":"web one"`)) {
-		t.Errorf("auth %q payload %s", auth, got)
+	if len(requests) != 0 {
+		t.Fatal("collector sent a request without an attestation policy")
 	}
-	if !strings.Contains(stdout.String(), "report 1 of server web one") || !strings.Contains(stdout.String(), "Dashboard: https://vulnpocalypse.example/s/1") {
-		t.Errorf("stdout %s", stdout.String())
-	}
-	gz, _ := os.ReadFile(filepath.Join(state, "last-payload.json.gz"))
-	zr, err := gzip.NewReader(bytes.NewReader(gz))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if saved, _ := io.ReadAll(zr); !bytes.Equal(saved, got) {
-		t.Error("the saved payload differs from the sent one")
-	}
-	if b, _ := os.ReadFile(filepath.Join(state, "last-response.json")); !strings.Contains(string(b), `"dashboard_url":"https://vulnpocalypse.example/s/1"`) {
-		t.Errorf("last-response.json %s", b)
-	}
-	if strings.Contains(stdout.String(), "vp_agent_test") || strings.Contains(stderr.String(), "vp_agent_test") {
-		t.Error("the key was printed")
+	if _, err := os.Stat(state); !os.IsNotExist(err) {
+		t.Fatalf("collector kept local state after refusing the report: %v", err)
 	}
 }
 

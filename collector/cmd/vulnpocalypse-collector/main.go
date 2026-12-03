@@ -50,6 +50,9 @@ Commands:
   send      collect and send the report to the URL of collector.conf
   checks    run the local checks only and print them
   version   print the versions of the collector and Trivy
+  privacy-keygen   create a local findings key
+  privacy-open     verify and decrypt a downloaded report
+  privacy-attest   verify the worker and print its public signing key
 
 Steps of run.sh (each one process):
   host      the host part (files, checks, host and PATHS package lists) as JSON on stdout
@@ -63,9 +66,10 @@ Flags:
   --config FILE    settings (default: <root>/etc/vulnpocalypse/collector.conf)
   --root DIR       the host file system (default /; the container uses /host)
   --input DIR      files the wrapper run.sh made on the host (command output, image tars)
-  --state DIR      where the last payload and answer are kept (default /var/lib/vulnpocalypse)
+  --state DIR      state directory for the collector (default /var/lib/vulnpocalypse)
   --trivy PATH     the Trivy binary (default /usr/local/lib/vulnpocalypse/trivy or trivy on PATH)
   --mode MODE      docker or binary, as reported (default: MODE of collector.conf)
+  --attestation-policy FILE   verify the worker and send an encrypted inventory
   --time-limit D   stop after this time (for example 30m); 0 for none
 `
 
@@ -80,6 +84,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 	cmd := args[0]
 	rest := args[1:]
+	if cmd == "privacy-keygen" || cmd == "privacy-open" || cmd == "privacy-attest" {
+		return runPrivacy(cmd, rest, stdout, stderr)
+	}
 	reportCmd := ""
 	if cmd == "report" {
 		if len(rest) == 0 || (rest[0] != "scan" && rest[0] != "send") {
@@ -96,6 +103,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	fs.StringVar(&o.output, "output", "", "")
 	fs.BoolVar(&o.explain, "explain", false, "")
 	fs.StringVar(&o.config, "config", "", "")
+	fs.StringVar(&o.policy, "attestation-policy", "", "")
 	fs.StringVar(&o.root, "root", "/", "")
 	fs.StringVar(&o.input, "input", "", "")
 	fs.StringVar(&o.state, "state", "/var/lib/vulnpocalypse", "")
@@ -319,34 +327,37 @@ func finish(cmd string, o options, res *result, start time.Time, t, et *tty) int
 	c := upload.Client{URL: res.cfg.URL, Key: res.cfg.Key, UserAgent: "vulnpocalypse-collector/" + version}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
 	defer cancel()
-	stop := t.spin("Sending the report to " + res.cfg.URL)
-	resp, sendErr := c.Send(ctx, gz)
-	stop()
-	if err := upload.Save(o.state, gz, resp); err != nil {
-		fmt.Fprintln(stderr, "vulnpocalypse-collector: could not keep a copy:", err)
+	if o.policy == "" {
+		o.policy, _ = hostfs.New(o.root).Host("/etc/vulnpocalypse/attestation-policy.json")
 	}
-	if sendErr != nil {
-		et.sign(sgrRed, "✗", "x")
-		et.paint(sgrRed, "vulnpocalypse-collector: send failed: %v", sendErr)
-		et.printf("\n")
+	return sendPrivate(ctx, c, o.policy, res.rep.Server.ID, gz, t, et)
+
+}
+
+// The local policy file is separate from the website credentials.
+func sendPrivate(ctx context.Context, c upload.Client, path, serverID string, gz []byte, t, et *tty) int {
+	if err := sendEncryptedReport(ctx, c, path, serverID, gz, t); err != nil {
+		et.printf("vulnpocalypse-collector: confidential send failed: %s\n", report.Printable(err.Error()))
 		return 1
 	}
-	t.sign(sgrGreen, "✓", "ok")
-	t.paint(sgrGreen, "Sent to %s: report %d of server %s", res.cfg.URL, resp.ID, resp.Server.Name)
-	t.printf("\n")
-	for _, w := range resp.Warn {
-		t.sign(sgrYellow, "!", "!")
-		t.paint(sgrYellow, "Warning from the service:")
-		t.printf(" %s\n", w)
-	}
-	if resp.URL != "" {
-		t.printf("Dashboard: ")
-		t.paint(sgrLink, "%s", resp.URL)
-		t.printf("\n")
-	}
-	t.paint(sgrDim, "Copy of the payload and the answer: last-payload.json.gz, last-response.json in /var/lib/vulnpocalypse")
-	t.printf("\n")
 	return 0
+}
+
+func sendEncryptedReport(ctx context.Context, c upload.Client, path, serverID string, gz []byte, t *tty) error {
+	policy, err := readPolicy(path)
+	if err != nil {
+		return fmt.Errorf("read attestation policy: %w", err)
+	}
+	encrypted, err := c.SealReport(ctx, policy, gz)
+	if err != nil {
+		return err
+	}
+	resp, err := c.SendEncrypted(ctx, serverID, encrypted)
+	if err != nil {
+		return err
+	}
+	t.printf("Encrypted report %d queued.\n", resp.ID)
+	return nil
 }
 
 func printSummary(t *tty, res *result, size, gzSize int, took time.Duration) {

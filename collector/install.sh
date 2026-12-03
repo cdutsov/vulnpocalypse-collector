@@ -5,7 +5,7 @@
 #
 #   sudo sh install.sh [--name NAME] [--paths "/srv/app /opt/tool"]
 #                      [--images all|none|"img1 img2"] [--mode docker|binary]
-#                      [--yes | --no-send]
+#                      [--attestation-policy FILE] [--yes | --no-send]
 #   sudo sh install.sh --update          the collector of this script, with the key and
 #                                        settings of the installed collector
 #   sudo sh install.sh --uninstall       remove everything this script made
@@ -39,13 +39,13 @@
 # removes those files; --uninstall removes them too.
 set -eu
 
-VERSION=0.4.0
+VERSION=0.5.0
 URL=https://vulnpocalypse.invalid                    # the service; the site fills it in
 DOWNLOAD=https://vulnpocalypse.invalid/dl/collector      # where the collector binaries are served
 # Docker mode: the image by its digest (collector/build.sh writes it; registry.invalid is a placeholder)
-IMAGE=ghcr.io/cdutsov/vulnpocalypse/collector:0.4.0@sha256:4d3b09c766bddc19d67f09cdc5c462efcc24e3d5eda32bac3ad502ba5a5576d7
-COLLECTOR_SHA256_amd64=2b239c914cd606b36d641fa687791e5cd8a4c6f4949ca4d31daac958db3e793b
-COLLECTOR_SHA256_arm64=f4beb2a8631009202e8073fe9d5c6993666350c3afc0976481824ee2fa6f0f5f
+IMAGE=ghcr.io/cdutsov/vulnpocalypse/collector:0.5.0@sha256:741a23207f690460f5a3914593cb9935779a6ed714ff463da5f2a0eaaaf07dc1
+COLLECTOR_SHA256_amd64=59016282549505f8abf63e52c50d694d058334a0bf334164f4580b6b0dcfb4b4
+COLLECTOR_SHA256_arm64=a950c228b162a4573c5baed0fcc054e9b69fa0c318004f129727070aeb229a98
 TRIVY_VERSION=0.76.2                               # from github.com/aquasecurity/trivy releases
 TRIVY_SHA256_amd64=bc0fc726e017b8927a62b2d3531d7a84ee01769daf5c99ed866dced54089fdbf
 TRIVY_SHA256_arm64=ab9d51f86e6a5fb936f605faff6b593ac51bc378fff4d3e8b9d58358b9c367c3
@@ -138,12 +138,13 @@ has() { command -v "$1" >/dev/null 2>&1; }
 random() { od -An -N2 -tu2 /dev/urandom | tr -d ' \n'; }
 
 KEY=${VULNPOCALYPSE_KEY:-} KEY_FROM="" NAME="" PATHS="" IMAGES="" EXCLUDE_IMAGES="" MODE="" YES="" NOSEND="" UNINSTALL="" UPDATE="" FROM=""
-URL_SET="" PATHS_SET=""
+URL_SET="" PATHS_SET="" POLICY_FROM=""
 while [ $# -gt 0 ]; do
 	case $1 in
 	--key) [ "${2:-}" = - ] || die "the key does not go on the command line (sudo logs it): leave --key out and paste it when asked, or use --key-file FILE or --key - (standard input)"
 		KEY_FROM=stdin; shift ;;
 	--key-file) KEY_FROM=${2:?--key-file needs a file}; shift ;;
+	--attestation-policy) POLICY_FROM=${2:?--attestation-policy needs a file}; shift ;;
 	--url) URL=$2 URL_SET=1; shift ;;
 	--name) NAME=$2; shift ;;
 	--paths) PATHS=$2 PATHS_SET=1; shift ;;
@@ -217,6 +218,10 @@ uninstall() {
 	ok "The collector is removed. To erase its data on our side, delete the server in the dashboard."
 }
 if [ -n "$UNINSTALL" ]; then uninstall; exit 0; fi
+if [ -n "$POLICY_FROM" ]; then
+	[ -f "$POLICY_FROM" ] && [ -r "$POLICY_FROM" ] || die "cannot read attestation policy $POLICY_FROM"
+	[ "$(wc -c <"$POLICY_FROM")" -le 32768 ] || die "the attestation policy exceeds 32 KiB"
+fi
 
 # --update: what is not given as an option comes from the installed
 # collector.conf, or from agent.conf of a collector before 0.3.0
@@ -337,6 +342,10 @@ fi
 run mkdir -p "$LIB" "$CONF_DIR"
 run mkdir -p -m 700 "$STATE"
 
+if [ -n "$POLICY_FROM" ] && [ ! "$POLICY_FROM" -ef "$CONF_DIR/attestation-policy.json" ]; then
+	write "$CONF_DIR/attestation-policy.json" 644 <"$POLICY_FROM"
+fi
+
 write "$CONF_DIR/collector.conf" 600 <<EOF
 # Vulnpocalypse collector settings. The collector reads KEY=value lines; a shell does not run this file.
 # KEY: collector key (upload only). URL: the service. NAME: the server name in the dashboard.
@@ -382,10 +391,11 @@ LIB=/usr/local/lib/vulnpocalypse
 # the VULNPOCALYPSE_* variables change paths and names for tests
 CONF=${VULNPOCALYPSE_CONF:-/etc/vulnpocalypse/collector.conf}
 STATE=${VULNPOCALYPSE_STATE:-/var/lib/vulnpocalypse}
+POLICY=/etc/vulnpocalypse/attestation-policy.json
 # Docker mode: the collector image by its digest, so the registry cannot hand out
 # other content. collector/build.sh writes the digest at release; the registry
 # name registry.invalid is a placeholder until the image is published.
-IMAGE=${VULNPOCALYPSE_IMAGE:-ghcr.io/cdutsov/vulnpocalypse/collector:0.4.0@sha256:4d3b09c766bddc19d67f09cdc5c462efcc24e3d5eda32bac3ad502ba5a5576d7}
+IMAGE=${VULNPOCALYPSE_IMAGE:-ghcr.io/cdutsov/vulnpocalypse/collector:0.5.0@sha256:741a23207f690460f5a3914593cb9935779a6ed714ff463da5f2a0eaaaf07dc1}
 CONTAINER=${VULNPOCALYPSE_CONTAINER:-vulnpocalypse-collector}
 setting() { sed -n "s/^$1=//p" "$CONF" 2>/dev/null | tail -n 1 | tr -d "\"'"; }
 has() { command -v "$1" >/dev/null 2>&1; }
@@ -487,6 +497,11 @@ if [ -f "$CONF" ]; then
 	case ${2:-} in *[2367]? | *[2367]) die "group or others may write $CONF: chmod 600 $CONF and check its content" ;; esac
 	case ${2:-} in *[1-7]? | *[1-7]) chmod 600 "$CONF" && echo "run.sh: $CONF was readable by group or others, set to mode 600" >&2 ;; esac
 	conf=--config
+fi
+if [ "$cmd" = send ] && [ -z "$dry" ]; then
+	[ -f "$POLICY" ] || die "install the attestation policy in $POLICY before sending"
+	# The report process has a separate UID. Check ownership before mounting.
+	[ "$(stat -L -c %u "$POLICY")" = 0 ] || die "the attestation policy must be owned by root"
 fi
 MODE=$(setting MODE) IMAGES=$(setting IMAGES) PATHS=$(setting PATHS | tr ',' ' ')
 # without collector.conf (a try-once run): Docker when it runs, else the binary
@@ -746,12 +761,16 @@ if [ "$MODE" = docker ]; then
 	[ "$cmd" = send ] && [ -z "$dry" ] && net=bridge
 	out=""
 	[ -n "$output" ] && out="--output /keep/payload.json"
+	set --
+	if [ "$cmd" = send ] && [ -z "$dry" ]; then
+		set -- -v "$POLICY:$POLICY:ro"
+	fi
 	# shellcheck disable=SC2086
 	cat "$W/host.json" "$W/images.json" | docker run --rm -i --name "$CONTAINER-report" --network "$net" --user 65534:65534 \
 		--cpus 1 --memory 512m --cpu-shares 256 --pids-limit 100 \
 		--read-only --tmpfs /tmp:size=64m --cap-drop ALL --security-opt no-new-privileges \
 		-e HTTPS_PROXY -e https_proxy -e NO_PROXY -e no_proxy -e VULNPOCALYPSE_COLOR \
-		-v "$W/keep:/keep" "$IMAGE" report "$cmd" $dry $explain $out --state /keep --time-limit 30m
+		-v "$W/keep:/keep" "$@" "$IMAGE" report "$cmd" $dry $explain $out --state /keep --time-limit 30m
 	rc=$?
 else
 	# --- 1. host step: root, reads the host files (no network use)
@@ -787,10 +806,6 @@ else
 	rc=$?
 fi
 
-# the copies of the last payload and answer (send), and --output
-for f in last-payload.json.gz last-response.json; do
-	if [ -f "$W/keep/$f" ] && [ ! -h "$W/keep/$f" ]; then cat "$W/keep/$f" >"$STATE/$f"; fi
-done
 if [ -n "$output" ]; then
 	if [ -f "$W/keep/payload.json" ] && [ ! -h "$W/keep/payload.json" ]; then cat "$W/keep/payload.json" >"$output"; fi
 fi

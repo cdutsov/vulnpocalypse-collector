@@ -5,7 +5,7 @@ FROM aquasec/trivy:0.76.2@sha256:8f6bb947dbc528902e11f2f5be52f7b519f6a39d5d148f4
 
 FROM alpine:3.24.4
 ARG VERSION=0.3.0
-ARG TARGETARCH=amd64
+ARG TARGETARCH
 COPY --from=trivy /usr/local/bin/trivy /usr/local/bin/trivy
 COPY dist/vulnpocalypse-collector-${VERSION}-linux-${TARGETARCH} /usr/local/bin/vulnpocalypse-collector
 LABEL org.opencontainers.image.title="Vulnpocalypse collector" \

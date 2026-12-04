@@ -6,7 +6,7 @@
 #   sudo sh install.sh [--name NAME] [--paths "/srv/app /opt/tool"]
 #                      [--images all|none|"img1 img2"] [--mode docker|binary]
 #                      [--yes | --no-send]
-#   sudo sh install.sh --update          the collector of this script, with the key and
+#   sudo sh install.sh --update          fetch the latest installer and use the key and
 #                                        settings of the installed collector
 #   sudo sh install.sh --uninstall       remove everything this script made
 #
@@ -29,9 +29,10 @@
 #  5. starts a systemd timer once a day at a random time (or writes a cron line)
 #
 # --update reads the key and the settings from /etc/vulnpocalypse/collector.conf (an
-# option given with it wins), keeps the time of the daily run, removes the
-# image of the old collector in Docker mode and sends a report, so the dashboard
-# shows the new version (--no-send leaves it to the daily run).
+# option given with it wins) and keeps the time of the daily run. It fetches
+# the latest installer from the release site over HTTPS. With --from, it uses
+# this installer's pinned version and the supplied downloads. The update removes
+# the old image in Docker mode and sends a report (--no-send leaves it to the daily run).
 #
 # Before 0.3.0 the collector was named vulnpocalypse-agent: its settings were in
 # /etc/vulnpocalypse/agent.conf and its timer was vulnpocalypse-agent.timer. An
@@ -42,6 +43,7 @@ set -eu
 VERSION=0.4.1
 URL=https://vulnpocalypse.invalid                    # the service; the site fills it in
 DOWNLOAD=https://vulnpocalypse.invalid/dl/collector      # where the collector binaries are served
+INSTALLER_URL=${URL%/}/install.sh
 # Docker mode: the image by its digest (collector/build.sh writes it; registry.invalid is a placeholder)
 IMAGE=ghcr.io/cdutsov/vulnpocalypse/collector:0.4.1@sha256:ee6645274cf7351226910d3027d6c76370ba8421ebd9e83a5aeaebbf33f4a43f
 COLLECTOR_SHA256_amd64=66ef7f75dfe046534bc04b18a33df477012562d502dd7c709f695ad2afcc9731
@@ -138,26 +140,30 @@ has() { command -v "$1" >/dev/null 2>&1; }
 random() { od -An -N2 -tu2 /dev/urandom | tr -d ' \n'; }
 
 KEY=${VULNPOCALYPSE_KEY:-} KEY_FROM="" NAME="" PATHS="" IMAGES="" EXCLUDE_IMAGES="" MODE="" YES="" NOSEND="" UNINSTALL="" UPDATE="" FROM=""
-URL_SET="" PATHS_SET=""
-while [ $# -gt 0 ]; do
-	case $1 in
-	--key) [ "${2:-}" = - ] || die "the key does not go on the command line (sudo logs it): leave --key out and paste it when asked, or use --key-file FILE or --key - (standard input)"
-		KEY_FROM=stdin; shift ;;
-	--key-file) KEY_FROM=${2:?--key-file needs a file}; shift ;;
-	--url) URL=$2 URL_SET=1; shift ;;
-	--name) NAME=$2; shift ;;
-	--paths) PATHS=$2 PATHS_SET=1; shift ;;
-	--images) IMAGES=$2; shift ;;
-	--mode) MODE=$2; shift ;;
-	--from) FROM=$2; shift ;; # a directory with the downloads, for servers without internet access
-	--yes) YES=1 ;;
-	--no-send) NOSEND=1 ;;
-	--uninstall) UNINSTALL=1 ;;
-	--update) UPDATE=1 ;;
-	*) die "unknown option $1 (see the comments at the top of this file)" ;;
-	esac
-	shift
-done
+URL_SET="" PATHS_SET="" DOWNLOADED=""
+parse_options() {
+	while [ $# -gt 0 ]; do
+		case $1 in
+		--key) [ "${2:-}" = - ] || die "the key does not go on the command line (sudo logs it): leave --key out and paste it when asked, or use --key-file FILE or --key - (standard input)"
+			KEY_FROM=stdin; shift ;;
+		--key-file) KEY_FROM=${2:?--key-file needs a file}; shift ;;
+		--url) URL=$2 URL_SET=1; shift ;;
+		--name) NAME=$2; shift ;;
+		--paths) PATHS=$2 PATHS_SET=1; shift ;;
+		--images) IMAGES=$2; shift ;;
+		--mode) MODE=$2; shift ;;
+		--from) FROM=$2; shift ;; # a directory with the downloads, for servers without internet access
+		--yes) YES=1 ;;
+		--no-send) NOSEND=1 ;;
+		--uninstall) UNINSTALL=1 ;;
+		--update) UPDATE=1 ;;
+		--use-downloaded-installer) DOWNLOADED=1 ;; # the installer fetched by --update
+		*) die "unknown option $1 (see the comments at the top of this file)" ;;
+		esac
+		shift
+	done
+}
+parse_options "$@"
 
 [ "$(id -u)" = 0 ] || die "run it as root (sudo sh install.sh ...)"
 [ "$(uname -s)" = Linux ] || die "the collector runs on Linux only"
@@ -218,6 +224,25 @@ uninstall() {
 }
 if [ -n "$UNINSTALL" ]; then uninstall; exit 0; fi
 
+# Keep the release site from this script. The upload URL may be set separately.
+refresh_installer() (
+	case $INSTALLER_URL in https://*) ;; *) die "the installer URL must use HTTPS" ;; esac
+	tmp=$(mktemp -d)
+	trap 'rm -rf "$tmp"' EXIT
+	if has curl; then
+		run_step "Downloading the latest installer" curl --disable -fsSL --proto =https --max-redirs 0 \
+			--max-time 60 -H 'Cache-Control: no-cache' -o "$tmp/install.sh" "$INSTALLER_URL"
+	elif has wget && wget --help 2>&1 | grep -q -- '--max-redirect'; then
+		run_step "Downloading the latest installer" wget --no-config -q --https-only --max-redirect=0 \
+			--timeout=30 --tries=2 --header='Cache-Control: no-cache' -O "$tmp/install.sh" "$INSTALLER_URL"
+	else
+		die "curl or GNU wget is needed for an online update"
+	fi
+	grep -Eq '^VERSION=[0-9]+\.[0-9]+\.[0-9]+$' "$tmp/install.sh" && sh -n "$tmp/install.sh" ||
+		die "the release site did not return a collector installer"
+	sh "$tmp/install.sh" --use-downloaded-installer "$@"
+)
+
 # --update: what is not given as an option comes from the installed
 # collector.conf, or from agent.conf of a collector before 0.3.0
 OLD_IMAGE="" OLD_VERSION=""
@@ -225,6 +250,10 @@ if [ -n "$UPDATE" ]; then
 	SETTINGS=$CONF_DIR/collector.conf
 	[ -r "$SETTINGS" ] || SETTINGS=$OLD_CONF
 	[ -r "$SETTINGS" ] || die "--update: $CONF_DIR/collector.conf is missing; install the collector first (sudo sh install.sh)"
+	if [ -z "$FROM" ] && [ -z "$DOWNLOADED" ]; then
+		refresh_installer "$@"
+		exit 0
+	fi
 	# setting NAME: the value of NAME= in the settings file (the file is not run)
 	setting() { sed -n "s/^$1=//p" "$SETTINGS" | tail -n 1; }
 	[ -n "$KEY" ] || [ -n "$KEY_FROM" ] || KEY=$(setting KEY)

@@ -274,14 +274,36 @@ EOF
 	old=ghcr.io/cdutsov/vulnpocalypse/agent:0.2.0@sha256:$(printf '%064d' 0)
 	sed -i "s|^IMAGE=\${VULNPOCALYPSE_IMAGE:-.*}$|IMAGE=\${VULNPOCALYPSE_IMAGE:-$old}|" /usr/local/lib/vulnpocalypse/run.sh
 	mv /etc/vulnpocalypse/collector.conf /etc/vulnpocalypse/agent.conf
+	cat >/usr/local/bin/curl <<'EOF'
+#!/bin/sh
+printf '%s\n' "$@" >>/tmp/installer-curl.calls
+[ ! -e /tmp/installer-download-fails ] || exit 22
+while [ "$#" -gt 1 ]; do
+	if [ "$1" = -o ]; then output=$2; shift; fi
+	shift
+done
+[ "$1" = https://vulnpocalypse.invalid/install.sh ] && cp /repo/collector/install.sh "$output"
+EOF
+	chmod 755 /usr/local/bin/curl
+	sed 's/^VERSION=.*/VERSION=0.0.1/' "$A/install.sh" >/tmp/saved-installer.sh
+	touch /tmp/installer-download-fails
 	: >/tmp/docker.calls
-	sh $A/install.sh --update </dev/null >/tmp/update-docker.log 2>&1
+	sh /tmp/saved-installer.sh --update </dev/null >/tmp/update-download-failed.log 2>&1
+	check "a failed installer download leaves the installation in place" '[ $? != 0 ] && [ ! -s /tmp/docker.calls ] &&
+		[ -f /etc/vulnpocalypse/agent.conf ] && [ ! -e /etc/vulnpocalypse/collector.conf ]'
+	rm /tmp/installer-download-fails
+	: >/tmp/installer-curl.calls
+	: >/tmp/docker.calls
+	sh /tmp/saved-installer.sh --update --url https://uploads.invalid </dev/null >/tmp/update-docker.log 2>&1
 	code=$?
 	check "docker mode: --update from 0.2.0 exits 0" '[ $code = 0 ] && grep -q "^Updating the Vulnpocalypse collector from 0.2.0 to $VER in docker mode" /tmp/update-docker.log'
 	[ $code = 0 ] || cat /tmp/update-docker.log
 	check "docker mode: --update pulls the new image and removes the old one" 'grep -q "^docker pull $IMG$" /tmp/docker.calls && grep -q "^docker rmi $old$" /tmp/docker.calls'
 	check "docker mode: --update moves agent.conf to collector.conf" 'grep -qx "MODE=docker" /etc/vulnpocalypse/collector.conf && [ ! -e /etc/vulnpocalypse/agent.conf ]'
+	check "online update fetches the latest installer once from the release site" '[ "$(grep -c "^https://vulnpocalypse.invalid/install.sh$" /tmp/installer-curl.calls)" = 1 ] &&
+		! grep -q "$KEY" /tmp/installer-curl.calls && grep -qx "URL=https://uploads.invalid" /etc/vulnpocalypse/collector.conf'
 	check "docker mode: --update sends a report" 'grep -q " report send --state /keep" /tmp/docker.calls && grep -q "Updated to $VER; the dashboard shows the new version" /tmp/update-docker.log'
+	rm /usr/local/bin/curl
 	VULNPOCALYPSE_IMAGE=vulnpocalypse/collector:0.1.0 /usr/local/lib/vulnpocalypse/run.sh scan >/tmp/nodigest.log 2>&1
 	check "docker mode: an image without digest is refused" '[ $? != 0 ] && grep -q "is not pinned by its digest" /tmp/nodigest.log'
 	sh $A/install.sh --uninstall >/tmp/uninstall-docker.log 2>&1

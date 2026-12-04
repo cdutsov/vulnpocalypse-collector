@@ -101,10 +101,13 @@ curl -fsSLO https://vulnpocalypse.ch/install.sh
 sudo sh install.sh --update
 ```
 
-It takes the key and the settings from `/etc/vulnpocalypse/collector.conf` (an option given with `--update` wins),
-keeps the time of the daily report, installs the collector of the script, removes the image of the old collector in
-Docker mode and sends a report (`--no-send`: the daily run sends the next one). The dashboard shows the version
-of the collector on each server and marks an older one.
+The installer fetches the current installer from the release site over HTTPS. Download the script again once if you
+saved a copy before this behaviour was added. For an offline update, `--from DIRECTORY` uses the pinned version of
+the script and the files in that directory.
+
+The update takes the key and settings from `/etc/vulnpocalypse/collector.conf` (an option given with `--update` wins)
+and keeps the time of the daily report. It removes the old image in Docker mode and sends a report. With `--no-send`,
+the daily run sends the next report. The dashboard shows the collector version reported by each server.
 
 Before 0.3.0 the collector was named `vulnpocalypse-agent`: `/etc/vulnpocalypse/agent.conf`,
 `vulnpocalypse-agent.timer` (or `/etc/cron.d/vulnpocalypse-agent`) and the binary

@@ -106,8 +106,13 @@ case "$1 $2" in
 "ps -q") echo c1 ;;
 "ps --format") echo alpine:3.24.3 ;;
 "inspect --format") echo '{"Name":"/app","Image":"sha256:aa","Config":{"Image":"alpine:3.24.3","User":""},"HostConfig":{"Privileged":false,"NetworkMode":"bridge","PidMode":"","CapAdd":null,"UsernsMode":""},"State":{"Pid":1},"Mounts":[],"NetworkSettings":{"Ports":{}}}' ;;
-"image inspect") case $3 in -f) echo 8000000 ;; *) echo '[{"Id":"sha256:aa","Created":"2026-10-01T00:00:00Z","RepoDigests":[]}]' ;; esac ;;
-"save -o") cp /dl/alpine-3.24.3.tar "$3" ;;
+"image inspect") case $3 in -f) echo '8000000 linux/amd64' ;; *) echo '[{"Id":"sha256:aa","Created":"2026-10-01T00:00:00Z","RepoDigests":[]}]' ;; esac ;;
+"save -o")
+	if [ "$4" = --platform ]; then
+		echo 'unknown flag: --platform' >&2
+		exit 1
+	fi
+	cp /dl/alpine-3.24.3.tar "$3" ;;
 *) exit 1 ;;
 esac
 EOF
@@ -122,7 +127,7 @@ check "payload is valid against the schema" 'grep -q ": valid$" /tmp/valid.log'
 grep -q ": valid$" /tmp/valid.log || head -n 20 /tmp/valid.log
 check "host package list is not empty" 'grep -q "^Packages    host host: [1-9]" /tmp/dry.log'
 check "lockfiles are listed" 'grep -q "path /repo/collector/testdata/lockfiles: [1-9]" /tmp/dry.log'
-check "the image is scanned (image step)" 'grep -q "image alpine:3.24.3: 1[0-9] (apk" /tmp/dry.log'
+check "the image is scanned (image step) with a Docker client without --platform" 'grep -q "image alpine:3.24.3: 1[0-9] (apk" /tmp/dry.log'
 check "host step as root, image and report steps as vulnpocalypse" 'grep -q "host step: user 0," /tmp/dry.err &&
 	grep -q "images step: user $(id -u vulnpocalypse), group $(id -g vulnpocalypse)" /tmp/dry.err && grep -q "report step: user $(id -u vulnpocalypse)," /tmp/dry.err'
 check "a work directory left by a killed run is removed" '[ ! -e /var/lib/vulnpocalypse/work ]'
@@ -194,7 +199,7 @@ case $img in debian*)
 	check "terminal: key and name asked" 'grep -q "Collector key" /tmp/tty.log && grep -q "Server name in the dashboard \[$(uname -n)\]" /tmp/tty.log &&
 		grep -qx "KEY=$KEY" /etc/vulnpocalypse/collector.conf && grep -qx "NAME=web-test" /etc/vulnpocalypse/collector.conf'
 	check "terminal: the key is not shown" '! grep -q "$KEY" /tmp/tty.log'
-	check "terminal: the first send is asked, n leaves it to the daily run" 'grep -q "Send the first report now? \[Y/n\]" /tmp/tty.log && grep -q "Not sent now. The first report goes out with cron" /tmp/tty.log'
+	check "terminal: n skips the shared scan and installs the schedule" 'grep -q "Send this report now? \[Y/n\]" /tmp/tty.log && grep -q "Report skipped." /tmp/tty.log && grep -q "run.sh send" /etc/cron.d/vulnpocalypse-collector'
 	sh $A/install.sh --uninstall >/dev/null 2>&1
 
 	# Docker mode with a stand-in docker command that records its arguments
@@ -203,14 +208,22 @@ case $img in debian*)
 echo "docker $*" >>/tmp/docker.calls
 case "$1 $2" in
 "ps --format") echo nginx:1.27.2 ;;
-"image inspect") case $3 in -f) echo 8000000 ;; *) echo '[]' ;; esac ;;
-"save -o") echo tar >"$3" ;;
+"image inspect") case $3 in -f) echo '8000000 linux/arm64/v8' ;; *) echo '[]' ;; esac ;;
+"save -o") [ "$4 $5" = "--platform linux/arm64/v8" ] && echo tar >"$3" ;;
 "run --rm")
-	case "$*" in *" report send "*) if [ -f /tmp/send-fails ]; then
-		echo "vulnpocalypse-collector: send failed: the service answered 403: The report of web-2 was not stored." >&2
-		exit 1
-	fi ;; esac
-	echo '{"step":"x"}' ;;
+	case "$*" in
+	*" report scan "*)
+		cat >/tmp/scan-parts
+		printf 'Checks    test summary\nPayload    test report\n' ;;
+	*" report send "*)
+		cat >/tmp/send-parts
+		if [ -f /tmp/send-fails ]; then
+			echo "vulnpocalypse-collector: send failed: the service answered 403: The report of web-2 was not stored." >&2
+			exit 1
+		fi
+		printf 'Checks    test summary\nPayload    test report\nSent to test service\nDashboard: https://vulnpocalypse.invalid/dashboard\n' ;;
+	*) echo '{"step":"x"}' ;;
+	esac ;;
 esac
 exit 0
 EOF
@@ -228,14 +241,27 @@ EOF
 	check "docker mode: host mounts read-only, no images, /run not mounted" 'grep "^docker run --rm --name vulnpocalypse-collector-host" /tmp/docker.calls | head -n1 |
 		grep -- "-v /etc:/host/etc:ro -v /usr:/host/usr:ro -v /proc:/host/proc:ro -v /sys:/host/sys:ro -v /var/lib/dpkg:/host/var/lib/dpkg:ro" | grep -v -- "-v /run" | grep -q -- "-v /var/lib/vulnpocalypse/work/host:/input:ro"'
 	check "docker mode: image step as nobody, no capabilities, no network, only the images" 'grep -q "^docker run --rm --name vulnpocalypse-collector-images --network none --user 65534:65534 --cpus 1 --memory 1g --cpu-shares 256 --pids-limit 200 --read-only --tmpfs /tmp:size=1g --cap-drop ALL --security-opt no-new-privileges -v /var/lib/vulnpocalypse/work/images:/images:ro $IMG images --input /images --time-limit 1h$" /tmp/docker.calls'
-	check "docker mode: report step of the scan without network" 'grep -q "^docker run --rm -i --name vulnpocalypse-collector-report --network none --user 65534:65534 .*--cap-drop ALL --security-opt no-new-privileges .*-v /var/lib/vulnpocalypse/work/keep:/keep $IMG report scan --state /keep --time-limit 30m$" /tmp/docker.calls'
+	check "docker mode: unattended install scans once and uploads directly" '[ "$(grep -c "^docker run --rm --name vulnpocalypse-collector-host " /tmp/docker.calls)" = 1 ] &&
+		[ "$(grep -c "^docker run --rm --name vulnpocalypse-collector-images " /tmp/docker.calls)" = 1 ] &&
+		! grep -q " report scan " /tmp/docker.calls'
 	check "docker mode: report step of the send with network, no host mounts" 'grep "^docker run --rm -i --name vulnpocalypse-collector-report --network bridge --user 65534:65534" /tmp/docker.calls | grep -v -- "-v /etc" | grep -q "report send --state /keep"'
 	check "docker mode: the key is not on a command line" '! grep -q "$KEY" /tmp/docker.calls'
 	# on a terminal, Enter at the question sends the first report
 	: >/tmp/docker.calls
 	{ sleep 2; printf '%s\n' "$KEY"; sleep 1; printf 'web-tty\n'; sleep 5; printf '\n'; } |
 		script -qec "sh $A/install.sh" /tmp/tty-docker.log >/dev/null 2>&1
-	check "terminal: Enter sends the first report" 'grep -q "Send the first report now? \[Y/n\]" /tmp/tty-docker.log && grep -q " report send --state /keep" /tmp/docker.calls'
+	check "terminal: Enter sends the first report" 'grep -q "Send this report now? \[Y/n\]" /tmp/tty-docker.log && grep -q " report send --state /keep" /tmp/docker.calls'
+	check "docker mode: report preview runs without network" 'grep -q "^docker run --rm -i --name vulnpocalypse-collector-report --network none --user 65534:65534 .*--cap-drop ALL --security-opt no-new-privileges .*-v /var/lib/vulnpocalypse/work/keep:/keep $IMG report scan --state /keep --time-limit 30m$" /tmp/docker.calls'
+	check "terminal: one host scan, one image scan and the same inputs for preview and upload" '
+		[ "$(grep -c "^docker run --rm --name vulnpocalypse-collector-host " /tmp/docker.calls)" = 1 ] &&
+		[ "$(grep -c "^docker run --rm --name vulnpocalypse-collector-images " /tmp/docker.calls)" = 1 ] &&
+		[ "$(grep -c "^docker save -o " /tmp/docker.calls)" = 1 ] &&
+		grep -q "^docker save -o .* --platform linux/arm64/v8 nginx:1.27.2$" /tmp/docker.calls &&
+		cmp -s /tmp/scan-parts /tmp/send-parts && [ -s /tmp/scan-parts ]'
+	check "terminal: one summary, encryption notice and upload receipt" '
+		[ "$(grep -c "Checks    test summary" /tmp/tty-docker.log)" = 1 ] &&
+		grep -q "in transit with HTTPS (TLS)" /tmp/tty-docker.log &&
+		grep -q "Dashboard: https://vulnpocalypse.invalid/dashboard" /tmp/tty-docker.log'
 	# a refused first report: install.sh says so, keeps the collector and exits 1
 	touch /tmp/send-fails
 	printf '%s\n' "$KEY" | sh $A/install.sh --key - --yes >/tmp/send-fails.log 2>&1
@@ -260,6 +286,36 @@ EOF
 	check "docker mode: an image without digest is refused" '[ $? != 0 ] && grep -q "is not pinned by its digest" /tmp/nodigest.log'
 	sh $A/install.sh --uninstall >/tmp/uninstall-docker.log 2>&1
 	check "docker mode: uninstall removes the image" 'grep -q "^docker rmi $IMG" /tmp/docker.calls'
+
+	# A reinstall can inherit a persistent timer stamp. Simulate systemd
+	# immediately running a missed upload if the installer leaves that stamp.
+	mkdir -p /run/systemd/system /etc/systemd/system /var/lib/systemd/timers
+	touch /etc/systemd/system/vulnpocalypse-collector.timer
+	touch /etc/systemd/system/vulnpocalypse-collector.service
+	touch -t 202001010100 /var/lib/systemd/timers/stamp-vulnpocalypse-collector.timer
+	cat >/usr/local/bin/systemctl <<'EOF'
+#!/bin/sh
+if [ "$1" = enable ] && [ -f /var/lib/systemd/timers/stamp-vulnpocalypse-collector.timer ]; then
+	/usr/local/lib/vulnpocalypse/run.sh send
+fi
+EOF
+	chmod 755 /usr/local/bin/systemctl
+	: >/tmp/docker.calls
+	sh $A/install.sh --mode docker --key-file /tmp/key --no-send </dev/null >/tmp/systemd-install.log 2>&1
+	check "systemd reinstall succeeds" '[ $? = 0 ]'
+	check "systemd pauses the timer before writing upload settings" '
+		stop=$(grep -n "^+ systemctl disable --now vulnpocalypse-collector.timer$" /tmp/systemd-install.log | cut -d: -f1) &&
+		write=$(grep -n "^+ write /etc/vulnpocalypse/collector.conf " /tmp/systemd-install.log | cut -d: -f1) &&
+		[ "$stop" -lt "$write" ]'
+	check "systemd starts the schedule after previewing the report" '
+		scan=$(grep -n "^+ .*run.sh scan$" /tmp/systemd-install.log | cut -d: -f1) &&
+		enable=$(grep -n "^+ systemctl enable --now vulnpocalypse-collector.timer$" /tmp/systemd-install.log | cut -d: -f1) &&
+		[ "$scan" -lt "$enable" ]'
+	check "systemd reinstall with --no-send clears the stamp without uploading" '
+		[ ! -e /var/lib/systemd/timers/stamp-vulnpocalypse-collector.timer ] &&
+		! grep -q " report send --state /keep" /tmp/docker.calls &&
+		grep -qx "Persistent=true" /etc/systemd/system/vulnpocalypse-collector.timer'
+	sh $A/install.sh --uninstall >/dev/null 2>&1
 	rm -f /usr/local/bin/docker
 	;;
 esac

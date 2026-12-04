@@ -74,7 +74,7 @@ func (t Trivy) run(args ...string) ([]byte, error) {
 	// Trivy ends with the collector (time limit of a step)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL}
 	if err := cmd.Run(); err != nil {
-		msg := lastLine(stderr.String())
+		msg := trivyError(stderr.String())
 		if ctx.Err() != nil {
 			msg = "timed out after " + timeout.String()
 		}
@@ -102,13 +102,21 @@ func shortArgs(a []string) string {
 	return s
 }
 
-func lastLine(s string) string {
+func trivyError(s string) string {
 	lines := strings.Split(strings.TrimSpace(s), "\n")
-	l := lines[len(lines)-1]
-	if len(l) > 300 {
-		l = l[:300]
+	message := strings.TrimSpace(lines[len(lines)-1])
+	// If Trivy tries an OCI layout directory after a Docker tar fails,
+	// the directory error hides the reason the archive could not be opened.
+	if strings.Contains(message, " as an OCI Image: ") && strings.HasSuffix(message, ": not a directory") {
+		for _, line := range lines[:len(lines)-1] {
+			reason, ok := strings.CutPrefix(strings.TrimSpace(line), "* unable to open ")
+			if ok && strings.Contains(reason, " as a Docker image: ") {
+				message = "unable to open " + reason
+				break
+			}
+		}
 	}
-	return l
+	return message[:min(len(message), 300)]
 }
 
 // HostAllow lists the paths of the host the host SBOM is made from: the

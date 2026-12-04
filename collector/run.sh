@@ -4,6 +4,7 @@
 # The daily timer runs "run.sh send". By hand:
 #   run.sh scan --dry-run      collect and print the payload; nothing is sent
 #   run.sh scan --output FILE  also write the payload to FILE
+#   run.sh send --confirm      preview the scan and ask before sending it
 #   run.sh checks              the local checks only
 #   --explain                  print each step as it happens
 # A run has four parts. This script, as root, runs a few read-only commands
@@ -27,7 +28,7 @@ STATE=${VULNPOCALYPSE_STATE:-/var/lib/vulnpocalypse}
 # Docker mode: the collector image by its digest, so the registry cannot hand out
 # other content. collector/build.sh writes the digest at release; the registry
 # name registry.invalid is a placeholder until the image is published.
-IMAGE=${VULNPOCALYPSE_IMAGE:-ghcr.io/cdutsov/vulnpocalypse/collector:0.4.0@sha256:4d3b09c766bddc19d67f09cdc5c462efcc24e3d5eda32bac3ad502ba5a5576d7}
+IMAGE=${VULNPOCALYPSE_IMAGE:-ghcr.io/cdutsov/vulnpocalypse/collector:0.4.1@sha256:ee6645274cf7351226910d3027d6c76370ba8421ebd9e83a5aeaebbf33f4a43f}
 CONTAINER=${VULNPOCALYPSE_CONTAINER:-vulnpocalypse-collector}
 setting() { sed -n "s/^$1=//p" "$CONF" 2>/dev/null | tail -n 1 | tr -d "\"'"; }
 has() { command -v "$1" >/dev/null 2>&1; }
@@ -107,17 +108,20 @@ done_line() {
 
 cmd=${1:-}
 [ $# -gt 0 ] && shift
-case $cmd in scan | send | checks) ;; *) die "usage: run.sh scan|send|checks [--dry-run] [--explain] [--output FILE]" ;; esac
-dry="" explain="" output=""
+case $cmd in scan | send | checks) ;; *) die "usage: run.sh scan|send|checks [--dry-run] [--confirm] [--explain] [--output FILE]" ;; esac
+dry="" explain="" output="" confirm=""
 while [ $# -gt 0 ]; do
 	case $1 in
 	--dry-run) dry=--dry-run ;;
+	--confirm) confirm=1 ;;
 	--explain) explain=--explain ;;
 	--output) [ $# -gt 1 ] || die "--output needs a file name"; output=$2; shift ;;
 	*) die "unknown option $1" ;;
 	esac
 	shift
 done
+[ -z "$confirm" ] || { [ "$cmd" = send ] && [ -z "$dry" ]; } ||
+	die "--confirm is for send without --dry-run"
 [ "$(id -u)" = 0 ] || die "run it as root (sudo)"
 
 # collector.conf holds the key and the URL: only root may change it
@@ -257,9 +261,16 @@ if [ -n "$docker_ok" ] || [ -f "$H/docker-error.txt" ]; then
 	esac
 	[ "$cmd" = checks ] && list= # the checks do not need the images
 	[ -n "$docker_ok" ] && [ "${IMAGES:-all}" = all ] && [ "$cmd" != checks ] && printf '%s\n' "$list" >"$STATE/images.txt"
-	# save_image N IMAGE: the image as a tar file for the image step
+	# Save one platform per tar for Trivy. Docker before API 1.48 uses
+	# the original export command.
 	# shellcheck disable=SC2317 # called by step
-	save_image() { docker save -o "$W/images/$1.tar" "$2" 2>"$H/images/$1.err"; }
+	save_image() {
+		if [ -n "$3" ]; then
+			docker save -o "$W/images/$1.tar" --platform "$3" "$2" 2>"$H/images/$1.err" && return 0
+			grep -Eq 'unknown flag: --platform|"(--)?platform" requires API version' "$H/images/$1.err" || return 1
+		fi
+		docker save -o "$W/images/$1.tar" "$2" 2>"$H/images/$1.err"
+	}
 	total=0
 	for img in $list; do
 		case $EXCLUDE in *" $img "*) ;; *) total=$((total + 1)) ;; esac
@@ -275,11 +286,15 @@ if [ -n "$docker_ok" ] || [ -f "$H/docker-error.txt" ]; then
 		fi
 		docker image inspect --format '[{"Id":{{json .Id}},"Created":{{json .Created}},"RepoDigests":{{json .RepoDigests}}}]' "$img" >"$H/images/$n.json" 2>/dev/null
 		# keep 2 GB free on the disk of the work directory
-		size=$(docker image inspect -f '{{.Size}}' "$img" 2>/dev/null || echo 0)
+		details=$(docker image inspect -f '{{.Size}}{{if and .Os .Architecture}} {{.Os}}/{{.Architecture}}{{if .Variant}}/{{.Variant}}{{end}}{{end}}' "$img" 2>/dev/null ||
+			docker image inspect -f '{{.Size}}' "$img" 2>/dev/null || echo 0)
+		size=${details%% *}
+		platform=${details#"$size"}
+		platform=${platform# }
 		free=$(df -Pk "$W" | awk 'NR == 2 { print $4 }')
 		if [ $((size / 1024 + 2097152)) -gt "$free" ]; then
 			echo "not enough disk space for docker save in $W" >"$H/images/$n.err"
-		elif step "Saving image $n of $total: $img" "" save_image "$n" "$img"; then
+		elif step "Saving image $n of $total: $img" "" save_image "$n" "$img" "$platform"; then
 			rm -f "$H/images/$n.err"
 		else
 			rm -f "$W/images/$n.tar"
@@ -382,19 +397,17 @@ if [ "$MODE" = docker ]; then
 	fi
 	if [ -n "$UI" ] && [ -z "$explain" ]; then echo >&2; fi
 
-	# --- 3. report step: the results of steps 1 and 2 on stdin; user nobody,
-	# no capabilities, no host files; network only for send
-	net=none
-	[ "$cmd" = send ] && [ -z "$dry" ] && net=bridge
-	out=""
-	[ -n "$output" ] && out="--output /keep/payload.json"
-	# shellcheck disable=SC2086
-	cat "$W/host.json" "$W/images.json" | docker run --rm -i --name "$CONTAINER-report" --network "$net" --user 65534:65534 \
-		--cpus 1 --memory 512m --cpu-shares 256 --pids-limit 100 \
-		--read-only --tmpfs /tmp:size=64m --cap-drop ALL --security-opt no-new-privileges \
-		-e HTTPS_PROXY -e https_proxy -e NO_PROXY -e no_proxy -e VULNPOCALYPSE_COLOR \
-		-v "$W/keep:/keep" "$IMAGE" report "$cmd" $dry $explain $out --state /keep --time-limit 30m
-	rc=$?
+	# --- 3. report step: user nobody, no capabilities, only the saved scan.
+	report_step() {
+		net=none
+		[ "$1" = send ] && [ -z "$dry" ] && net=bridge
+		cat "$W/host.json" "$W/images.json" | docker run --rm -i --name "$CONTAINER-report" --network "$net" --user 65534:65534 \
+			--cpus 1 --memory 512m --cpu-shares 256 --pids-limit 100 \
+			--read-only --tmpfs /tmp:size=64m --cap-drop ALL --security-opt no-new-privileges \
+			-e HTTPS_PROXY -e https_proxy -e NO_PROXY -e no_proxy -e VULNPOCALYPSE_COLOR \
+			-v "$W/keep:/keep" "$IMAGE" report "$@" --state /keep --time-limit 30m
+	}
+	report_output=/keep/payload.json
 else
 	# --- 1. host step: root, reads the host files (no network use)
 	[ -n "$conf" ] && conf="--config $CONF"
@@ -421,12 +434,52 @@ else
 	fi
 	if [ -n "$UI" ] && [ -z "$explain" ]; then echo >&2; fi
 
-	# --- 3. report step: the results of steps 1 and 2 on stdin, as $SUSER
-	out=""
-	[ -n "$output" ] && out="--output $W/keep/payload.json"
-	# shellcheck disable=SC2086
-	cat "$W/host.json" "$W/images.json" | as_user "$LIB/vulnpocalypse-collector" report "$cmd" $dry $explain $out --state "$W/keep" --time-limit 30m
-	rc=$?
+	# --- 3. report step: only the saved scan, as $SUSER
+	report_step() {
+		cat "$W/host.json" "$W/images.json" | as_user "$LIB/vulnpocalypse-collector" report "$@" --state "$W/keep" --time-limit 30m
+	}
+	report_output=$W/keep/payload.json
+fi
+
+if [ "$cmd" = send ] && [ -z "$dry" ]; then
+	case $(setting URL) in
+	https://*) transport="The collector encrypts the report in transit with HTTPS (TLS)." ;;
+	*) transport="" ;;
+	esac
+fi
+
+# Preview and upload read the same saved host and image results. Only the
+# upload process can use the network in Docker mode.
+set --
+[ -n "$explain" ] && set -- "$@" "$explain"
+[ -n "$dry" ] && set -- "$@" "$dry"
+[ -n "$output" ] && set -- "$@" --output "$report_output"
+rc=0
+if [ -n "$confirm" ]; then
+	report_step scan "$@" || die "could not prepare the report"
+	[ -z "$transport" ] || printf '%s\n' "$transport"
+	printf 'Send this report now? [Y/n] '
+	if IFS= read -r answer; then
+		case $answer in [Nn]*) answer=no ;; *) answer=yes ;; esac
+	else
+		answer=no
+	fi
+	if [ "$answer" = yes ]; then
+		# The released collector prints its summary again when it uploads.
+		# Show the receipt after its final summary line. Keep any unexpected
+		# output and leave error diagnostics on stderr.
+		VULNPOCALYPSE_COLOR=0 report_step send "$@" >"$W/send.out" || rc=$?
+		if grep -q '^Payload[[:space:]]' "$W/send.out"; then
+			sed '1,/^Payload[[:space:]]/d' "$W/send.out"
+		else
+			cat "$W/send.out"
+		fi
+	else
+		printf '%s\n' "Report skipped."
+	fi
+else
+	[ -z "${transport:-}" ] || printf '%s\n' "$transport"
+	report_step "$cmd" "$@" || rc=$?
 fi
 
 # the copies of the last payload and answer (send), and --output

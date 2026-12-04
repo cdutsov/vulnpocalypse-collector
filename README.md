@@ -16,8 +16,9 @@ The collector does not open a port and does not take commands from the service.
 - `schema/`: the report format (JSON Schema), the catalog of the checks and examples of the answers of the upload
   API.
 
-The code here is the code of the released collector 0.4.0: the image `ghcr.io/cdutsov/vulnpocalypse/collector:0.4.0`
-and the binaries at `https://vulnpocalypse.ch/dl/collector/0.4.0/`. Before 0.3.0 it was named
+The [0.4.1 release](https://github.com/cdutsov/vulnpocalypse-collector/releases/tag/v0.4.1) includes the installer,
+checksums and Linux binaries for amd64 and arm64. The Docker image is `ghcr.io/cdutsov/vulnpocalypse/collector:0.4.1`.
+Before 0.3.0 it was named
 vulnpocalypse-agent (image `ghcr.io/cdutsov/vulnpocalypse/agent`); `install.sh --update` moves a server from those
 names.
 

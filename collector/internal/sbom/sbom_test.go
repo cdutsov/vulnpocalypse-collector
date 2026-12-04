@@ -105,6 +105,26 @@ func TestSkipList(t *testing.T) {
 	}
 }
 
+func TestTrivyImageErrorReportsDockerArchiveFailure(t *testing.T) {
+	bin := filepath.Join(t.TempDir(), "trivy")
+	script := `#!/bin/sh
+cat >&2 <<'EOF'
+FATAL image scan error: unable to initialize archive image: 2 errors occurred:
+        * unable to open /images/5.tar as a Docker image: file blobs/sha256/abc not found in tar
+        * unable to open /images/5.tar as an OCI Image: stat /images/5.tar/index.json: not a directory
+EOF
+exit 1
+`
+	if err := os.WriteFile(bin, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	_, err := (Trivy{Bin: bin, TmpDir: t.TempDir()}).Image("/images/5.tar")
+	want := "unable to open /images/5.tar as a Docker image: file blobs/sha256/abc not found in tar"
+	if err == nil || !strings.HasSuffix(err.Error(), want) {
+		t.Fatalf("Image error = %v, want suffix %q", err, want)
+	}
+}
+
 // A-9 (log/review-security.md): an application component (a lockfile or
 // binary that Trivy names by its path) keeps only its file name.
 func TestMinimiseDropsPathsOfApplications(t *testing.T) {

@@ -63,8 +63,8 @@ Options: `--name NAME`, `--paths "/srv/app /opt/tool"` (app directories whose lo
 `--images all|none|"nginx:1.27 app:3"` (default `all`: the images of the running containers),
 `--mode docker|binary`, `--yes` (send the first report at the end of the install without asking),
 `--no-send` (leave the first report to the daily run), `--from DIR` (take the downloads from a directory, for
-servers without internet access). On a terminal `install.sh` asks before it sends the first report, and Enter
-sends it; without a terminal it sends it unless `--no-send` is given. When the first report fails, for example
+servers without internet access). On a terminal `install.sh` scans once and shows a summary. Enter sends
+that report. Without a terminal it sends the report after the scan unless `--no-send` is given. When the first report fails, for example
 because the plan does not have room for another server, `install.sh` prints the answer of the service and
 exits with status 1; the collector stays installed.
 
@@ -74,8 +74,9 @@ terminal (the daily timer, a pipe, a log file) the output is plain text. `NO_COL
 uses ASCII signs for terminals without Unicode. `run.sh` passes the choice to the collector steps.
 
 `install.sh` picks Docker mode when Docker runs, binary mode otherwise. It prints every file it writes and
-every command it runs, runs a first scan that sends nothing, shows what it found and asks before it sends
-the first report. In Docker mode it pulls the collector image by its digest, so Docker checks the content
+every command it runs. The collector encrypts uploads in transit using HTTPS (TLS). The website encrypts reports
+and findings before saving them in the database. The local copy is gzip-compressed JSON with restricted file permissions.
+In Docker mode the installer pulls the collector image by its digest, so Docker checks the content
 against it; in binary mode it checks the SHA-256 sums of the collector and of Trivy before it writes anything.
 
 To install without `install.sh`, one command at a time, follow https://vulnpocalypse.ch/install/manual:

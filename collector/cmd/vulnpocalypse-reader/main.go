@@ -15,10 +15,17 @@ import (
 	"vulnpocalypse-collector/internal/confidential"
 )
 
+// opened is the decrypted report and, if the download holds one, the
+// previous result or why it could not be opened.
+type opened struct {
+	report, previous []byte
+	previousError    string
+}
+
 // open verifies the worker with the built-in production policy for the
-// public key of the findings key and opens the downloaded report. Arguments:
-// nonce, evidence, findings key, download.
-func open(args []js.Value) ([]byte, error) {
+// public key of the findings key and opens the downloaded report and its
+// previous result. Arguments: nonce, evidence, findings key, download.
+func open(args []js.Value) (*opened, error) {
 	if len(args) != 4 {
 		return nil, errors.New("incorrect arguments for the local reader")
 	}
@@ -59,11 +66,26 @@ func open(args []js.Value) ([]byte, error) {
 	if err := policy.Verify(context.Background(), nonce, evidence); err != nil {
 		return nil, err
 	}
-	download, err := read(3, 128<<20)
+	download, err := read(3, 256<<20)
 	if err != nil {
 		return nil, err
 	}
-	return confidential.OpenDownload(policy, key, download, evidence.SigningKey)
+	report, err := confidential.OpenDownload(policy, key, download, evidence.SigningKey)
+	if err != nil {
+		return nil, err
+	}
+	out := &opened{report: report}
+	var withPrevious struct {
+		Previous json.RawMessage `json:"previous"`
+	}
+	if err := json.Unmarshal(download, &withPrevious); err == nil && len(withPrevious.Previous) > 0 && string(withPrevious.Previous) != "null" {
+		// A result of an earlier worker image carries another signing key.
+		out.previous, err = confidential.OpenDownload(policy, key, withPrevious.Previous, evidence.SigningKey)
+		if err != nil {
+			out.previousError = err.Error()
+		}
+	}
+	return out, nil
 }
 
 // publicKey gives the public findings key of a findings key file.
@@ -102,13 +124,21 @@ func main() {
 			resolve := callbacks[0]
 			// Release the browser event loop so Fetch can complete during verification.
 			go func() {
-				plaintext, err := open(args)
+				result, err := open(args)
 				if err != nil {
 					resolve.Invoke(map[string]any{"error": err.Error()})
 					return
 				}
-				defer clear(plaintext)
-				resolve.Invoke(map[string]any{"report": string(plaintext)})
+				defer clear(result.report)
+				defer clear(result.previous)
+				answer := map[string]any{"report": string(result.report)}
+				if result.previous != nil {
+					answer["previous"] = string(result.previous)
+				}
+				if result.previousError != "" {
+					answer["previousError"] = result.previousError
+				}
+				resolve.Invoke(answer)
 			}()
 			return nil
 		})

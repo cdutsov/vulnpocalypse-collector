@@ -1,3 +1,4 @@
+[hidden] { display: none !important; }
 :root {
   color-scheme: light dark;
   font: 14px/1.5 system-ui, sans-serif;
@@ -30,3 +31,7 @@ a { color: LinkText; }
 .sev-high { color: #e85d04; }
 .sev-medium { color: #b08900; }
 .sev-low, .sev-unknown { color: GrayText; }
+label.inline { display: block; font-weight: 400; }
+.small { font-size: .9em; }
+.changes h3 { font-size: 1rem; margin: .75rem 0 .25rem; }
+body.frame main { padding: .25rem 0; }

@@ -14,6 +14,9 @@ bad() { echo "FAIL $img: $*"; rc=1; }
 check() { if eval "$2"; then ok "$1"; else bad "$1"; fi; }
 mode() { stat -c %a "$1" 2>/dev/null; }
 KEY=vp_test_0123456789
+# the public findings key (32 bytes, base64)
+RCPT=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=
+export VULNPOCALYPSE_RECIPIENT=$RCPT
 # the release that install.sh names (collector/build.sh writes both lines)
 # shellcheck disable=SC2034 # used in the check strings (eval)
 IMG=$(sed -n 's/^IMAGE=\([^ ]*@sha256:[0-9a-f]*\)$/\1/p' $A/install.sh)
@@ -34,13 +37,18 @@ esac
 sh $A/install.sh --key $KEY --from /tmp/from </dev/null >/tmp/key-arg.log 2>&1
 check "--key KEY is refused" '[ $? != 0 ] && grep -q "does not go on the command line" /tmp/key-arg.log && [ ! -e /etc/vulnpocalypse ]'
 printf '%s\n' "$KEY" >/tmp/key && chmod 600 /tmp/key
+# without a public findings key and without a terminal the install stops
+VULNPOCALYPSE_RECIPIENT= sh $A/install.sh --key-file /tmp/key --from /tmp/from </dev/null >/tmp/no-recipient.log 2>&1
+check "a missing findings key is refused" '[ $? != 0 ] && grep -q "public findings key is missing" /tmp/no-recipient.log && [ ! -e /etc/vulnpocalypse/collector.conf ]'
+VULNPOCALYPSE_RECIPIENT=short sh $A/install.sh --key-file /tmp/key --from /tmp/from </dev/null >/tmp/bad-recipient.log 2>&1
+check "a malformed findings key is refused" '[ $? != 0 ] && grep -q "44 characters of base64" /tmp/bad-recipient.log'
 sh $A/install.sh --key-file /tmp/key --url https://vulnpocalypse.invalid --from /tmp/from \
 	--name "test $img" --paths /repo/collector/testdata/lockfiles --no-send </dev/null >/tmp/install.log 2>&1
 code=$?
 check "install.sh exits 0" '[ $code = 0 ]'
 [ $code = 0 ] || cat /tmp/install.log
 check "collector.conf has mode 600" '[ "$(mode /etc/vulnpocalypse/collector.conf)" = 600 ]'
-check "collector.conf has the settings" 'grep -qx "MODE=binary" /etc/vulnpocalypse/collector.conf && grep -qx "KEY=$KEY" /etc/vulnpocalypse/collector.conf && grep -qx "NAME=test $img" /etc/vulnpocalypse/collector.conf'
+check "collector.conf has the settings" 'grep -qx "MODE=binary" /etc/vulnpocalypse/collector.conf && grep -qx "KEY=$KEY" /etc/vulnpocalypse/collector.conf && grep -qx "NAME=test $img" /etc/vulnpocalypse/collector.conf && grep -qx "RECIPIENT=$RCPT" /etc/vulnpocalypse/collector.conf'
 check "the key is not printed" '! grep -q "$KEY" /tmp/install.log'
 check "server-id is a UUID" 'grep -Eqx "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}" /etc/vulnpocalypse/server-id'
 check "run.sh is the wrapper of the repository" '[ "$(cksum <$A/run.sh)" = "$(cksum </usr/local/lib/vulnpocalypse/run.sh)" ] && [ "$(mode /usr/local/lib/vulnpocalypse/run.sh)" = 755 ]'

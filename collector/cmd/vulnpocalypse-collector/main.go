@@ -23,6 +23,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -34,6 +35,7 @@ import (
 	"time"
 
 	"vulnpocalypse-collector/internal/checks"
+	"vulnpocalypse-collector/internal/confidential"
 	"vulnpocalypse-collector/internal/hostfs"
 	"vulnpocalypse-collector/internal/report"
 	"vulnpocalypse-collector/internal/sbom"
@@ -50,6 +52,9 @@ Commands:
   send      collect and send the report to the URL of collector.conf
   checks    run the local checks only and print them
   version   print the versions of the collector and Trivy
+  privacy-keygen   create a local findings key
+  privacy-open     verify and decrypt a downloaded report
+  privacy-attest   verify the worker and print its public signing key
 
 Steps of run.sh (each one process):
   host      the host part (files, checks, host and PATHS package lists) as JSON on stdout
@@ -63,9 +68,12 @@ Flags:
   --config FILE    settings (default: <root>/etc/vulnpocalypse/collector.conf)
   --root DIR       the host file system (default /; the container uses /host)
   --input DIR      files the wrapper run.sh made on the host (command output, image tars)
-  --state DIR      where the last payload and answer are kept (default /var/lib/vulnpocalypse)
+  --state DIR      state directory for the collector (default /var/lib/vulnpocalypse)
   --trivy PATH     the Trivy binary (default /usr/local/lib/vulnpocalypse/trivy or trivy on PATH)
   --mode MODE      docker or binary, as reported (default: MODE of collector.conf)
+  --attestation-policy FILE   a policy other than the built-in production policy (default:
+                              /etc/vulnpocalypse/attestation-policy.json if present, else the
+                              built-in policy with RECIPIENT of collector.conf)
   --time-limit D   stop after this time (for example 30m); 0 for none
 `
 
@@ -80,6 +88,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 	cmd := args[0]
 	rest := args[1:]
+	if cmd == "privacy-keygen" || cmd == "privacy-open" || cmd == "privacy-attest" {
+		return runPrivacy(cmd, rest, stdout, stderr)
+	}
 	reportCmd := ""
 	if cmd == "report" {
 		if len(rest) == 0 || (rest[0] != "scan" && rest[0] != "send") {
@@ -96,6 +107,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	fs.StringVar(&o.output, "output", "", "")
 	fs.BoolVar(&o.explain, "explain", false, "")
 	fs.StringVar(&o.config, "config", "", "")
+	fs.StringVar(&o.policy, "attestation-policy", "", "")
 	fs.StringVar(&o.root, "root", "/", "")
 	fs.StringVar(&o.input, "input", "", "")
 	fs.StringVar(&o.state, "state", "/var/lib/vulnpocalypse", "")
@@ -319,34 +331,65 @@ func finish(cmd string, o options, res *result, start time.Time, t, et *tty) int
 	c := upload.Client{URL: res.cfg.URL, Key: res.cfg.Key, UserAgent: "vulnpocalypse-collector/" + version}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
 	defer cancel()
-	stop := t.spin("Sending the report to " + res.cfg.URL)
-	resp, sendErr := c.Send(ctx, gz)
-	stop()
-	if err := upload.Save(o.state, gz, resp); err != nil {
-		fmt.Fprintln(stderr, "vulnpocalypse-collector: could not keep a copy:", err)
+	return sendPrivate(ctx, c, o, res.cfg.Recipient, res.rep.Server.ID, gz, t, et)
+}
+
+// The policy and the findings key are separate from the website credentials.
+func sendPrivate(ctx context.Context, c upload.Client, o options, recipient, serverID string, gz []byte, t, et *tty) int {
+	policy, err := sendPolicy(o, recipient)
+	if err == nil {
+		err = sendEncryptedReport(ctx, c, policy, serverID, gz, t)
 	}
-	if sendErr != nil {
-		et.sign(sgrRed, "✗", "x")
-		et.paint(sgrRed, "vulnpocalypse-collector: send failed: %v", sendErr)
-		et.printf("\n")
+	if err != nil {
+		et.printf("vulnpocalypse-collector: confidential send failed: %s\n", report.Printable(err.Error()))
 		return 1
 	}
-	t.sign(sgrGreen, "✓", "ok")
-	t.paint(sgrGreen, "Sent to %s: report %d of server %s", res.cfg.URL, resp.ID, resp.Server.Name)
-	t.printf("\n")
-	for _, w := range resp.Warn {
-		t.sign(sgrYellow, "!", "!")
-		t.paint(sgrYellow, "Warning from the service:")
-		t.printf(" %s\n", w)
-	}
-	if resp.URL != "" {
-		t.printf("Dashboard: ")
-		t.paint(sgrLink, "%s", resp.URL)
-		t.printf("\n")
-	}
-	t.paint(sgrDim, "Copy of the payload and the answer: last-payload.json.gz, last-response.json in /var/lib/vulnpocalypse")
-	t.printf("\n")
 	return 0
+}
+
+// sendPolicy is the policy of --attestation-policy, else of
+// /etc/vulnpocalypse/attestation-policy.json, else the built-in production
+// policy for the public findings key of RECIPIENT in collector.conf.
+func sendPolicy(o options, recipient string) (*confidential.Policy, error) {
+	path := o.policy
+	if path == "" {
+		if p, _ := hostfs.New(o.root).Host("/etc/vulnpocalypse/attestation-policy.json"); fileExists(p) {
+			path = p
+		}
+	}
+	if path != "" {
+		policy, err := readPolicy(path)
+		if err != nil {
+			return nil, fmt.Errorf("read attestation policy: %w", err)
+		}
+		return policy, nil
+	}
+	if recipient == "" {
+		return nil, errors.New("set RECIPIENT in collector.conf to the public findings key (install.sh --recipient KEY)")
+	}
+	key, err := base64.StdEncoding.DecodeString(recipient)
+	if err != nil {
+		return nil, errors.New("RECIPIENT in collector.conf is not a base64 public findings key")
+	}
+	return confidential.ProductionPolicy(key)
+}
+
+func fileExists(path string) bool {
+	_, err := os.Lstat(path)
+	return err == nil
+}
+
+func sendEncryptedReport(ctx context.Context, c upload.Client, policy *confidential.Policy, serverID string, gz []byte, t *tty) error {
+	encrypted, err := c.SealReport(ctx, policy, gz)
+	if err != nil {
+		return err
+	}
+	resp, err := c.SendEncrypted(ctx, serverID, encrypted)
+	if err != nil {
+		return err
+	}
+	t.printf("Encrypted report %d queued.\n", resp.ID)
+	return nil
 }
 
 func printSummary(t *tty, res *result, size, gzSize int, took time.Duration) {

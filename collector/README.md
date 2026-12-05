@@ -90,7 +90,7 @@ such an install too.
 | `/usr/local/lib/vulnpocalypse/run.sh` | the wrapper |
 | `/usr/local/lib/vulnpocalypse/vulnpocalypse-collector`, `trivy` | binary mode only, SHA-256 checked |
 | the system user `vulnpocalypse` | binary mode only: it runs the image and report steps |
-| `/var/lib/vulnpocalypse/` | `last-payload.json.gz` and `last-response.json` of the last send (mode 600), `images.txt` (the images of the last run), and `work/` while a run is going on |
+| `/var/lib/vulnpocalypse/` | `images.txt` (the images of the last run), and `work/` while a run is going on |
 | `/etc/systemd/system/vulnpocalypse-collector.service`, `.timer` | once a day at a random time between 01:00 and 05:59, `Persistent=true` |
 | `/etc/cron.d/vulnpocalypse-collector` or a line in `/etc/crontabs/root` | instead of the timer when systemd does not run |
 
@@ -168,7 +168,7 @@ Three containers of the collector image, all with `--read-only`, `--cap-drop ALL
 2. `vulnpocalypse-collector-images`: user 65534, without capabilities, `--network none`, `--memory 1g`; only the
    directory of the saved images, read-only.
 3. `vulnpocalypse-collector-report`: user 65534, without capabilities, `--memory 512m`, the results on standard
-   input, one writable directory for the copy of the payload and the answer; `--network none` except for
+   input, one writable directory for an explicit local export; `--network none` except for
    `send`.
 
 ### Binary mode
@@ -243,9 +243,16 @@ kept or sent), and reading package databases and `/usr` files that are not world
 
 ## What is sent
 
-One JSON document (schema `schema/report-v1.schema.json`), gzip compressed, in one `POST <URL>/api/v1/reports`
-with `Authorization: Bearer <KEY>`. The collector tries again up to 3 times on network errors and 5xx answers.
+Before uploading, the collector verifies a fresh AMD SEV-SNP report of the worker against
+the policy built into the collector (`internal/confidential/production-policy.json`: the
+worker address, boot measurement, firmware minimum and AMD endorsement chain), with the
+public findings key of `RECIPIENT` in `collector.conf`. A policy file in
+`/etc/vulnpocalypse/attestation-policy.json` or `--attestation-policy FILE` replaces it.
+The collector compresses and encrypts the report to the key in the verified report. The
+website receives the ciphertext, a server UUID and a collector API key. The worker encrypts
+the findings to the public findings key.
 
+The encrypted body contains the following fields from `schema/report-v1.schema.json`.
 - `collector`: version, mode, Trivy version
 - `server`: the id of `/etc/vulnpocalypse/server-id` and `NAME` (the name you chose, else `server-` and 6 hex
   digits; never the host name unless you choose it)
@@ -316,21 +323,25 @@ has one; leave an image out with `EXCLUDE_IMAGES` or `IMAGES=none`.
 sudo /usr/local/lib/vulnpocalypse/run.sh scan --dry-run           # the exact payload, then a summary
 sudo /usr/local/lib/vulnpocalypse/run.sh scan --dry-run --explain # plus each step as it happens
 sudo /usr/local/lib/vulnpocalypse/run.sh checks                   # the local checks only
-sudo zcat /var/lib/vulnpocalypse/last-payload.json.gz | jq .      # what was sent last
-sudo cat /var/lib/vulnpocalypse/last-response.json                # and the answer
 ```
 
-## Send an SBOM from CI
+## Read encrypted findings
 
-Images you build in CI can be checked before they run anywhere. Make a CycloneDX SBOM with Trivy or Syft and
-send it with a key of scope `collector`; `X-Server-Name` names the place in the dashboard:
+Generate a key on the computer where you read findings.
 
 ```sh
-trivy image --format cyclonedx --output sbom.cdx.json registry.example.com/app:1.4.2
-# or: syft registry.example.com/app:1.4.2 -o cyclonedx-json=sbom.cdx.json
-curl -fsS -X POST https://vulnpocalypse.ch/api/v1/sbom \
-  -H "Authorization: Bearer $VULNPOCALYPSE_KEY" -H "X-Server-Name: app-ci" \
-  -H "Content-Type: application/json" --data-binary @sbom.cdx.json
+vulnpocalypse-collector privacy-keygen --key-file findings.key
+```
+
+Keep `findings.key` on that computer. The command prints the public findings key; give it to
+the installer (`install.sh --recipient KEY`), which writes it to `RECIPIENT` in `collector.conf`.
+The Vulnpocalypse Reader (`reader/`, a Chromium side panel) makes the same key pair.
+
+Download the encrypted report from the server page on the dashboard. Verify and open it locally,
+or open the server page with the Reader beside it.
+
+```sh
+vulnpocalypse-collector privacy-open --key-file findings.key --report encrypted-report.json
 ```
 
 ## The checks

@@ -20,6 +20,7 @@ type Config struct {
 	Paths         []string // app directories with lockfiles (PATHS)
 	Images        string   // all, none or a list (IMAGES); the wrapper uses it
 	ExcludeImages []string // images the wrapper does not save (EXCLUDE_IMAGES)
+	Recipient     string   // base64 public findings key; reports are encrypted to it (RECIPIENT)
 }
 
 // Parse reads the KEY=value lines of collector.conf. Empty lines and lines
@@ -57,6 +58,8 @@ func Parse(b []byte) (Config, error) {
 			}
 		case "EXCLUDE_IMAGES":
 			c.ExcludeImages = list(v)
+		case "RECIPIENT":
+			c.Recipient = v
 		default:
 			// unknown settings are allowed, so an older collector reads a newer file
 		}

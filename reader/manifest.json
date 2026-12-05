@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Vulnpocalypse Reader",
   "description": "Verify the worker and open encrypted security reports alongside the dashboard.",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "minimum_chrome_version": "114",
   "permissions": ["sidePanel", "activeTab"],
   "host_permissions": ["https://vulnpocalypse.ch/*", "http://68.164.5.122/*", "https://kdsintf.amd.com/*"],

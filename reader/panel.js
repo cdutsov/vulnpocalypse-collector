@@ -56,7 +56,7 @@ async function responseBytes(response, limit) {
 
 async function download() {
   const input = document.querySelector("#report-file");
-  const limit = 37 * 1024 * 1024;
+  const limit = 128 * 1024 * 1024;
   if (input.files.length > 0) return fileBytes(input, limit);
 
   const [tab] = await chrome.tabs.query({active: true, currentWindow: true});

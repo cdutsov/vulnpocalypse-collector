@@ -59,7 +59,7 @@ func open(args []js.Value) ([]byte, error) {
 	if err := policy.Verify(context.Background(), nonce, evidence); err != nil {
 		return nil, err
 	}
-	download, err := read(3, 37<<20)
+	download, err := read(3, 128<<20)
 	if err != nil {
 		return nil, err
 	}

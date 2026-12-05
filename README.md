@@ -21,9 +21,9 @@ The collector does not open a port and does not take commands from the service.
 - `schema/`: the report format (JSON Schema), the catalog of the checks and examples of the answers of the upload
   API.
 
-The [0.5.2 release](https://github.com/cdutsov/vulnpocalypse-collector/releases/tag/v0.5.2) includes the installer,
-checksums and Linux binaries for amd64 and arm64. The Docker image is `ghcr.io/cdutsov/vulnpocalypse/collector:0.5.2`.
-The signed [Reader 0.2.0](https://github.com/cdutsov/vulnpocalypse-worker-boot/releases/tag/reader-0.2.0) is a
+The [0.5.3 release](https://github.com/cdutsov/vulnpocalypse-collector/releases/tag/v0.5.3) includes the installer,
+checksums and Linux binaries for amd64 and arm64. The Docker image is `ghcr.io/cdutsov/vulnpocalypse/collector:0.5.3`.
+The signed [Reader 0.2.1](https://github.com/cdutsov/vulnpocalypse-worker-boot/releases/tag/reader-0.2.1) is a
 release of its own.
 
 The worker host does not have the AMD firmware fixes of AMD-SB-3037, AMD-SB-3038, AMD-SB-3054 and AMD-SB-3059 yet;

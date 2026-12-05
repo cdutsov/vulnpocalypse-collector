@@ -46,14 +46,14 @@
 # removes those files; --uninstall removes them too.
 set -eu
 
-VERSION=0.5.2
+VERSION=0.5.3
 URL=https://vulnpocalypse.invalid                    # the service; the site fills it in
 DOWNLOAD=https://vulnpocalypse.invalid/dl/collector      # where the collector binaries are served
 INSTALLER_URL=${URL%/}/install.sh
 # Docker mode: the image by its digest (collector/build.sh writes it; registry.invalid is a placeholder)
-IMAGE=ghcr.io/cdutsov/vulnpocalypse/collector:0.5.2@sha256:557db0d4104d86cd3fa017e3c324577c48143fae9b9cf9cc6170a89a3ebcac1b
-COLLECTOR_SHA256_amd64=2baa3541b225444d093e52d074564de3d0f4a9896346f1a5cbff1d63fb839ad6
-COLLECTOR_SHA256_arm64=015838f29c569e85b2c9de2484ebb7ce417356a2031909ee3de59b38a3b54808
+IMAGE=ghcr.io/cdutsov/vulnpocalypse/collector:0.5.3@sha256:c4a4ea60efaa80c9a7c654cc1ac8363e80a2ecea392a43b2c5a123c7df3aafaf
+COLLECTOR_SHA256_amd64=d40ccb53dd1b9810117e81fbd59461c8838e9c87114d2d4c633e946cd0cf75d3
+COLLECTOR_SHA256_arm64=bd1b2484997b5c87b0c288e23783d7b3fa1c5e540f44aca5fa4b503aa3e9c36d
 TRIVY_VERSION=0.76.2                               # from github.com/aquasecurity/trivy releases
 TRIVY_SHA256_amd64=bc0fc726e017b8927a62b2d3531d7a84ee01769daf5c99ed866dced54089fdbf
 TRIVY_SHA256_arm64=ab9d51f86e6a5fb936f605faff6b593ac51bc378fff4d3e8b9d58358b9c367c3
@@ -489,7 +489,7 @@ POLICY=/etc/vulnpocalypse/attestation-policy.json
 # Docker mode: the collector image by its digest, so the registry cannot hand out
 # other content. collector/build.sh writes the digest at release; the registry
 # name registry.invalid is a placeholder until the image is published.
-IMAGE=${VULNPOCALYPSE_IMAGE:-ghcr.io/cdutsov/vulnpocalypse/collector:0.5.2@sha256:557db0d4104d86cd3fa017e3c324577c48143fae9b9cf9cc6170a89a3ebcac1b}
+IMAGE=${VULNPOCALYPSE_IMAGE:-ghcr.io/cdutsov/vulnpocalypse/collector:0.5.3@sha256:c4a4ea60efaa80c9a7c654cc1ac8363e80a2ecea392a43b2c5a123c7df3aafaf}
 CONTAINER=${VULNPOCALYPSE_CONTAINER:-vulnpocalypse-collector}
 setting() { sed -n "s/^$1=//p" "$CONF" 2>/dev/null | tail -n 1 | tr -d "\"'"; }
 has() { command -v "$1" >/dev/null 2>&1; }

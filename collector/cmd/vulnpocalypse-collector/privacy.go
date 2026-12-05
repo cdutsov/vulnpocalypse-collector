@@ -149,7 +149,7 @@ func openPrivateReport(keyPath, policyPath, reportPath string, out io.Writer) er
 		return err
 	}
 	defer file.Close()
-	const maxDownload = 37 << 20
+	const maxDownload = 128 << 20
 	body, err := io.ReadAll(io.LimitReader(file, maxDownload+1))
 	if err != nil || len(body) > maxDownload {
 		return errors.New("could not read the encrypted report file within its size limit")

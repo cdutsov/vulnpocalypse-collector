@@ -26,9 +26,9 @@ import (
 
 // options are the command line settings.
 type options struct {
-	root, input, config, state, trivy, mode, output, policy string
-	dryRun, explain, noSBOM                                 bool
-	timeLimit                                               time.Duration
+	root, input, config, state, trivy, mode, output string
+	dryRun, explain, noSBOM                         bool
+	timeLimit                                       time.Duration
 }
 
 // timing records how long a package list took, for the summary.
@@ -61,7 +61,6 @@ type part struct {
 	Slots     map[string]int `json:"slots,omitempty"` // image number in list.txt -> index in Report.SBOMs
 	URL       string         `json:"url,omitempty"`
 	Key       string         `json:"key,omitempty"`
-	Recipient string         `json:"recipient,omitempty"`
 	Installed bool           `json:"installed,omitempty"`
 	Notes     []string       `json:"notes,omitempty"`
 
@@ -170,7 +169,7 @@ func hostPart(o options, needKey bool) (*part, error) {
 	if err != nil {
 		return nil, err
 	}
-	p := &part{Step: "host", URL: cfg.URL, Key: cfg.Key, Recipient: cfg.Recipient, Installed: installed, Notes: notes, Slots: map[string]int{}}
+	p := &part{Step: "host", URL: cfg.URL, Key: cfg.Key, Installed: installed, Notes: notes, Slots: map[string]int{}}
 	mode := o.mode
 	if mode == "" {
 		mode = cfg.Mode
@@ -413,7 +412,7 @@ func imagesPart(o options, dir string) *part {
 // merge puts the image package lists into the report of the host step. im
 // is nil when the image step did not run or did not finish.
 func merge(h *part, im *part) *result {
-	res := &result{rep: *h.Report, cfg: config.Config{URL: h.URL, Key: h.Key, Recipient: h.Recipient}, installed: h.Installed, notes: h.Notes}
+	res := &result{rep: *h.Report, cfg: config.Config{URL: h.URL, Key: h.Key}, installed: h.Installed, notes: h.Notes}
 	r := &res.rep
 	r.SBOMs = append([]report.SBOM{}, r.SBOMs...)
 	timings := map[int]timing{}

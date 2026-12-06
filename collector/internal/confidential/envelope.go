@@ -1,36 +1,35 @@
-// Package confidential seals collector inventories and checks worker evidence.
+// Package confidential seals a report to the report key of the account. The
+// browser of the owner opens it (static/reportkey.js of the service) with the
+// private key, which the service keeps only wrapped with a key derived from
+// the password of the owner.
 package confidential
 
 import (
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/ecdh"
-	"crypto/ed25519"
 	"crypto/hkdf"
 	"crypto/rand"
 	"crypto/sha256"
-	"encoding/json"
 	"errors"
 )
 
 const domain = "vulnpocalypse-private-v1/"
-const Inventory = "inventory"
-const Findings = "findings"
 
-// Envelope is the wire encoding. The field order is also used in result signatures.
+// Report is the purpose of a sealed report: gzipped JSON
+// {"report": ..., "targets": [...]}.
+const Report = "report"
+
+// Envelope is the wire encoding: an ephemeral X25519 sender key, X25519 with
+// the recipient key, HKDF-SHA256 over the purpose and both keys, AES-256-GCM.
 type Envelope struct {
 	Data   []byte `json:"data"`
 	Nonce  []byte `json:"nonce"`
 	Sender []byte `json:"sender"`
 }
 
-type Result struct {
-	Findings  Envelope `json:"findings"`
-	Signature []byte   `json:"signature"`
-}
-
 func box(key *ecdh.PrivateKey, peer, sender, recipient []byte, purpose string) (cipher.AEAD, error) {
-	if purpose != Inventory && purpose != Findings {
+	if purpose != Report {
 		return nil, errors.New("unknown envelope purpose")
 	}
 	pub, err := ecdh.X25519().NewPublicKey(peer)
@@ -53,6 +52,7 @@ func box(key *ecdh.PrivateKey, peer, sender, recipient []byte, purpose string) (
 	return cipher.NewGCM(block)
 }
 
+// Seal encrypts data to the recipient key.
 func Seal(recipient, data []byte, purpose string) (Envelope, error) {
 	key, err := ecdh.X25519().GenerateKey(rand.Reader)
 	if err != nil {
@@ -70,6 +70,8 @@ func Seal(recipient, data []byte, purpose string) (Envelope, error) {
 	return Envelope{Data: aead.Seal(nil, nonce, data, []byte(domain+purpose)), Nonce: nonce, Sender: sender}, nil
 }
 
+// Open decrypts an envelope with the private recipient key (tests; the
+// browser opens the reports).
 func Open(key *ecdh.PrivateKey, e Envelope, purpose string) ([]byte, error) {
 	aead, err := box(key, e.Sender, e.Sender, key.PublicKey().Bytes(), purpose)
 	if err != nil {
@@ -79,19 +81,4 @@ func Open(key *ecdh.PrivateKey, e Envelope, purpose string) ([]byte, error) {
 		return nil, errors.New("invalid envelope nonce length")
 	}
 	return aead.Open(nil, e.Nonce, e.Data, []byte(domain+purpose))
-}
-
-func VerifyResult(key ed25519.PublicKey, job Envelope, result Result) error {
-	if len(key) != ed25519.PublicKeySize {
-		return errors.New("invalid worker signing key")
-	}
-	body, err := json.Marshal([2]Envelope{job, result.Findings})
-	if err != nil {
-		return err
-	}
-	digest := sha256.Sum256(body)
-	if !ed25519.Verify(key, append([]byte(domain+"result/"), digest[:]...), result.Signature) {
-		return errors.New("invalid result signature")
-	}
-	return nil
 }

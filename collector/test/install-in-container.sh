@@ -14,9 +14,6 @@ bad() { echo "FAIL $img: $*"; rc=1; }
 check() { if eval "$2"; then ok "$1"; else bad "$1"; fi; }
 mode() { stat -c %a "$1" 2>/dev/null; }
 KEY=vp_test_0123456789
-# the public findings key (32 bytes, base64)
-RCPT=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=
-export VULNPOCALYPSE_RECIPIENT=$RCPT
 # the release that install.sh names (collector/build.sh writes both lines)
 # shellcheck disable=SC2034 # used in the check strings (eval)
 IMG=$(sed -n 's/^IMAGE=\([^ ]*@sha256:[0-9a-f]*\)$/\1/p' $A/install.sh)
@@ -37,18 +34,16 @@ esac
 sh $A/install.sh --key $KEY --from /tmp/from </dev/null >/tmp/key-arg.log 2>&1
 check "--key KEY is refused" '[ $? != 0 ] && grep -q "does not go on the command line" /tmp/key-arg.log && [ ! -e /etc/vulnpocalypse ]'
 printf '%s\n' "$KEY" >/tmp/key && chmod 600 /tmp/key
-# without a public findings key and without a terminal the install stops
-VULNPOCALYPSE_RECIPIENT= sh $A/install.sh --key-file /tmp/key --from /tmp/from </dev/null >/tmp/no-recipient.log 2>&1
-check "a missing findings key is refused" '[ $? != 0 ] && grep -q "public findings key is missing" /tmp/no-recipient.log && [ ! -e /etc/vulnpocalypse/collector.conf ]'
-VULNPOCALYPSE_RECIPIENT=short sh $A/install.sh --key-file /tmp/key --from /tmp/from </dev/null >/tmp/bad-recipient.log 2>&1
-check "a malformed findings key is refused" '[ $? != 0 ] && grep -q "44 characters of base64" /tmp/bad-recipient.log'
+# without a key and without a terminal (no sign-in) the install stops
+sh $A/install.sh --from /tmp/from </dev/null >/tmp/no-key.log 2>&1
+check "a missing key without a terminal is refused" '[ $? != 0 ] && grep -q "run this again on a terminal to sign in" /tmp/no-key.log && [ ! -e /etc/vulnpocalypse/collector.conf ]'
 sh $A/install.sh --key-file /tmp/key --url https://vulnpocalypse.invalid --from /tmp/from \
 	--name "test $img" --paths /repo/collector/testdata/lockfiles --no-send </dev/null >/tmp/install.log 2>&1
 code=$?
 check "install.sh exits 0" '[ $code = 0 ]'
 [ $code = 0 ] || cat /tmp/install.log
 check "collector.conf has mode 600" '[ "$(mode /etc/vulnpocalypse/collector.conf)" = 600 ]'
-check "collector.conf has the settings" 'grep -qx "MODE=binary" /etc/vulnpocalypse/collector.conf && grep -qx "KEY=$KEY" /etc/vulnpocalypse/collector.conf && grep -qx "NAME=test $img" /etc/vulnpocalypse/collector.conf && grep -qx "RECIPIENT=$RCPT" /etc/vulnpocalypse/collector.conf'
+check "collector.conf has the settings" 'grep -qx "MODE=binary" /etc/vulnpocalypse/collector.conf && grep -qx "KEY=$KEY" /etc/vulnpocalypse/collector.conf && grep -qx "NAME=test $img" /etc/vulnpocalypse/collector.conf && ! grep -q "^RECIPIENT=" /etc/vulnpocalypse/collector.conf'
 check "the key is not printed" '! grep -q "$KEY" /tmp/install.log'
 check "server-id is a UUID" 'grep -Eqx "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}" /etc/vulnpocalypse/server-id'
 check "run.sh is the wrapper of the repository" '[ "$(cksum <$A/run.sh)" = "$(cksum </usr/local/lib/vulnpocalypse/run.sh)" ] && [ "$(mode /usr/local/lib/vulnpocalypse/run.sh)" = 755 ]'
@@ -199,12 +194,20 @@ check "a wrong SHA-256 fails" '[ $? != 0 ] && grep -q "SHA-256 is .*expected 111
 check "a wrong SHA-256 installs nothing" '[ ! -e /etc/vulnpocalypse ] && [ ! -e /usr/local/lib/vulnpocalypse ] && [ ! -e /var/lib/vulnpocalypse ]'
 
 case $img in debian*)
-	# on a terminal (script gives one): the key is asked without echo, the
-	# name with the host name as suggestion, and the first send is asked
-	# (here answered n; Enter sends it, see Docker mode below)
-	{ sleep 2; printf '%s\n' "$KEY"; sleep 1; printf 'web-test\n'; sleep 20; printf 'n\n'; } |
-		script -qec "sh $A/install.sh --from /tmp/from" /tmp/tty.log >/dev/null 2>&1
-	check "terminal: key and name asked" 'grep -q "Collector key" /tmp/tty.log && grep -q "Server name in the dashboard \[$(uname -n)\]" /tmp/tty.log &&
+	# on a terminal without a key, install.sh signs in with the collector
+	# (no network here: the sign-in fails and nothing is configured)
+	{ sleep 2; printf 'web-test\n'; sleep 30; } |
+		script -qec "sh $A/install.sh --from /tmp/from" /tmp/tty-signin.log >/dev/null 2>&1
+	check "terminal: without a key the installer signs in" 'grep -q "Sign in to connect this server" /tmp/tty-signin.log &&
+		grep -q "vulnpocalypse-collector login --url https://vulnpocalypse.invalid --name \"web-test\"" /tmp/tty-signin.log &&
+		grep -q "the sign-in failed; nothing was configured" /tmp/tty-signin.log && [ ! -e /etc/vulnpocalypse/collector.conf ]'
+	sh $A/install.sh --uninstall >/dev/null 2>&1
+	# on a terminal with the key in VULNPOCALYPSE_KEY: the name with the host
+	# name as suggestion, and the first send is asked (here answered n; Enter
+	# sends it, see Docker mode below)
+	{ sleep 2; printf 'web-test\n'; sleep 20; printf 'n\n'; } |
+		VULNPOCALYPSE_KEY=$KEY script -qec "sh $A/install.sh --from /tmp/from" /tmp/tty.log >/dev/null 2>&1
+	check "terminal: name asked" 'grep -q "Server name in the dashboard \[$(uname -n)\]" /tmp/tty.log &&
 		grep -qx "KEY=$KEY" /etc/vulnpocalypse/collector.conf && grep -qx "NAME=web-test" /etc/vulnpocalypse/collector.conf'
 	check "terminal: the key is not shown" '! grep -q "$KEY" /tmp/tty.log'
 	check "terminal: n skips the shared scan and installs the schedule" 'grep -q "Send this report now? \[Y/n\]" /tmp/tty.log && grep -q "Report skipped." /tmp/tty.log && grep -q "run.sh send" /etc/cron.d/vulnpocalypse-collector'
@@ -256,8 +259,8 @@ EOF
 	check "docker mode: the key is not on a command line" '! grep -q "$KEY" /tmp/docker.calls'
 	# on a terminal, Enter at the question sends the first report
 	: >/tmp/docker.calls
-	{ sleep 2; printf '%s\n' "$KEY"; sleep 1; printf 'web-tty\n'; sleep 5; printf '\n'; } |
-		script -qec "sh $A/install.sh" /tmp/tty-docker.log >/dev/null 2>&1
+	{ sleep 2; printf 'web-tty\n'; sleep 5; printf '\n'; } |
+		VULNPOCALYPSE_KEY=$KEY script -qec "sh $A/install.sh" /tmp/tty-docker.log >/dev/null 2>&1
 	check "terminal: Enter sends the first report" 'grep -q "Send this report now? \[Y/n\]" /tmp/tty-docker.log && grep -q " report send --state /keep" /tmp/docker.calls'
 	check "docker mode: report preview runs without network" 'grep -q "^docker run --rm -i --name vulnpocalypse-collector-report --network none --user 65534:65534 .*--cap-drop ALL --security-opt no-new-privileges .*-v /var/lib/vulnpocalypse/work/keep:/keep $IMG report scan --state /keep --time-limit 30m$" /tmp/docker.calls'
 	check "terminal: one host scan, one image scan and the same inputs for preview and upload" '
@@ -266,9 +269,9 @@ EOF
 		[ "$(grep -c "^docker save -o " /tmp/docker.calls)" = 1 ] &&
 		grep -q "^docker save -o .* --platform linux/arm64/v8 nginx:1.27.2$" /tmp/docker.calls &&
 		cmp -s /tmp/scan-parts /tmp/send-parts && [ -s /tmp/scan-parts ]'
-	check "terminal: one summary, encryption notice and upload receipt" '
+	check "terminal: one summary, sealing notice and upload receipt" '
 		[ "$(grep -c "Checks    test summary" /tmp/tty-docker.log)" = 1 ] &&
-		grep -q "in transit with HTTPS (TLS)" /tmp/tty-docker.log &&
+		grep -q "seals the findings to the report key of your account" /tmp/tty-docker.log &&
 		grep -q "Dashboard: https://vulnpocalypse.invalid/dashboard" /tmp/tty-docker.log'
 	# a refused first report: install.sh says so, keeps the collector and exits 1
 	touch /tmp/send-fails

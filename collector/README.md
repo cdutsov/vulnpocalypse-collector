@@ -2,9 +2,9 @@
 
 The collector runs once a day on your Linux server. It makes a list of the installed packages (an SBOM) of the
 host, of the images of the running containers and of app directories you name, runs local checks
-(SSH settings, updates, firewall, Docker settings, accounts), and sends the result to Vulnpocalypse in one
-HTTPS request. Vulnpocalypse matches the package lists against vulnerability databases on its own servers and
-sends you a daily digest.
+(SSH settings, updates, firewall, Docker settings, accounts), matches the package lists with Trivy on the server
+and sends the report to Vulnpocalypse in one HTTPS request, sealed to the report key of your account. The service
+stores the counts by severity and the sealed report; your browser opens the report on the dashboard.
 
 The collector does not open a port and does not take commands from the service. It writes only below
 `/var/lib/vulnpocalypse` and to the file of `--output`; `run.sh` also sets `collector.conf` to mode 600 when others
@@ -53,11 +53,12 @@ less install.sh
 sudo sh install.sh
 ```
 
-It asks for the collector key (paste it; the input is not shown) and for the server name (Enter takes the host
-name). The key does not go on the command line, where sudo logs it and `ps` shows it. Without a terminal
-(automation), give the key with `--key-file FILE`, `--key -` (the key on standard input) or the
-environment variable `VULNPOCALYPSE_KEY`; the server name is then `server-` and 6 random hex digits unless
-`--name` gives one.
+It asks for the server name (Enter takes the host name), then prints a link and a code: open the link, log in,
+check the code and connect the server. The collector gets a key of its own (`vulnpocalypse-collector login`).
+The key does not go on the command line, where sudo logs it and `ps` shows it. Without a terminal
+(automation), create a key of scope collector on the dashboard and give it with `--key-file FILE`, `--key -`
+(the key on standard input) or the environment variable `VULNPOCALYPSE_KEY`; the server name is then
+`server-` and 6 random hex digits unless `--name` gives one.
 
 Options: `--name NAME`, `--paths "/srv/app /opt/tool"` (app directories whose lockfiles are scanned),
 `--images all|none|"nginx:1.27 app:3"` (default `all`: the images of the running containers),
@@ -74,8 +75,8 @@ terminal (the daily timer, a pipe, a log file) the output is plain text. `NO_COL
 uses ASCII signs for terminals without Unicode. `run.sh` passes the choice to the collector steps.
 
 `install.sh` picks Docker mode when Docker runs, binary mode otherwise. It prints every file it writes and
-every command it runs. The collector encrypts uploads in transit using HTTPS (TLS). The website encrypts reports
-and findings before saving them in the database. The local copy is gzip-compressed JSON with restricted file permissions.
+every command it runs. The collector matches the packages on the server and sends the report sealed to the
+report key of the account, over HTTPS (TLS).
 In Docker mode the installer pulls the collector image by its digest, so Docker checks the content
 against it; in binary mode it checks the SHA-256 sums of the collector and of Trivy before it writes anything.
 
@@ -152,7 +153,7 @@ content or talks to the network:
 |---|---|---|---|---|
 | host | the host files (read-only) and the command output above; runs the checks, makes the package lists of the host and of `PATHS`, and passes them on as JSON | root | none | 30 minutes |
 | image | only the saved images; makes their package lists | unprivileged, with memory and time limits | none | 1 hour |
-| report | only the results of the host and image steps; prints the summary and, for `send`, sends them | unprivileged, without host files | only for `send` | 30 minutes |
+| report | only the results of the host and image steps; prints the summary and, for `send`, downloads the advisories of their Linux releases and package types, matches them with Trivy, and sends the sealed report | unprivileged, without host files | only for `send` | 30 minutes |
 
 Each step stops itself at its time limit.
 
@@ -182,7 +183,7 @@ run to 2 GB of memory, one CPU and 3 hours.
 
 The collector runs Trivy offline (`--offline-scan --skip-db-update --skip-java-db-update --skip-version-check
 --disable-telemetry`). Trivy lists the packages; it does not download anything, look anything up or send
-usage data. The vulnerability matching happens on our servers.
+usage data. The report step matches the package lists against the downloaded advisories (see below).
 
 Java archives (`.jar`, `.war`, `.ear`, `.par`) are skipped in Trivy, whose reader for them needs a 1 GB
 database. The collector reads them itself, in images and in `PATHS`: it names each archive, and the archives
@@ -243,16 +244,27 @@ kept or sent), and reading package databases and `/usr` files that are not world
 
 ## What is sent
 
-Before uploading, the collector verifies a fresh AMD SEV-SNP report of the worker against
-the policy built into the collector (`internal/confidential/production-policy.json`: the
-worker address, boot measurement, firmware minimum and AMD endorsement chain), with the
-public findings key of `RECIPIENT` in `collector.conf`. A policy file in
-`/etc/vulnpocalypse/attestation-policy.json` or `--attestation-policy FILE` replaces it.
-The collector compresses and encrypts the report to the key in the verified report. The
-website receives the ciphertext, a server UUID and a collector API key. The worker encrypts
-the findings to the public findings key.
+For `send`, the report step:
 
-The encrypted body contains the following fields from `schema/report-v1.schema.json`.
+1. gets the public report key of the account (`GET /api/v2/report-key`, X25519). The browser of the owner
+   makes the key pair at the first login and stores the private key only wrapped with a key derived from the
+   password (PBKDF2-SHA256);
+2. downloads the advisories of the Linux releases and package URL types of the package lists
+   (`GET /api/v2/advisory-db?release=debian:13.2&type=npm`): a part of the Trivy database, about 5 MB for a
+   Debian release. The service learns the releases and types, not the packages;
+3. matches each package list with `trivy sbom` against that part, offline, and counts the findings with a CVE
+   in the CISA KEV list, downloaded whole (`GET /api/v2/kev`);
+4. seals the report, with the findings in place of the package lists, to the report key (an ephemeral
+   X25519 key, HKDF-SHA256, AES-256-GCM; `internal/confidential`), and sends it with the counts of the
+   findings by severity and of the known exploited ones (`POST /api/v2/reports/{uuid}`).
+
+The service stores the sealed report and the counts. The server page of the dashboard opens the report in
+the browser of the owner. Red Hat Enterprise Linux, Oracle Linux and Fedora are not in the advisory database:
+their system packages are noted as not checked, and the packages of apps and images are matched.
+
+The sealed report contains the following fields from `schema/report-v1.schema.json`, without `sboms`, and
+`targets`: per package list its place and the findings (vulnerability ID, package, installed and fixed
+version, severity, title, status).
 - `collector`: version, mode, Trivy version
 - `server`: the id of `/etc/vulnpocalypse/server-id` and `NAME` (the name you chose, else `server-` and 6 hex
   digits; never the host name unless you choose it)
@@ -323,25 +335,6 @@ has one; leave an image out with `EXCLUDE_IMAGES` or `IMAGES=none`.
 sudo /usr/local/lib/vulnpocalypse/run.sh scan --dry-run           # the exact payload, then a summary
 sudo /usr/local/lib/vulnpocalypse/run.sh scan --dry-run --explain # plus each step as it happens
 sudo /usr/local/lib/vulnpocalypse/run.sh checks                   # the local checks only
-```
-
-## Read encrypted findings
-
-Generate a key on the computer where you read findings.
-
-```sh
-vulnpocalypse-collector privacy-keygen --key-file findings.key
-```
-
-Keep `findings.key` on that computer. The command prints the public findings key; give it to
-the installer (`install.sh --recipient KEY`), which writes it to `RECIPIENT` in `collector.conf`.
-The Vulnpocalypse Reader (`reader/`, a Chromium side panel) makes the same key pair.
-
-Download the encrypted report from the server page on the dashboard. Verify and open it locally,
-or open the server page with the Reader beside it.
-
-```sh
-vulnpocalypse-collector privacy-open --key-file findings.key --report encrypted-report.json
 ```
 
 ## The checks

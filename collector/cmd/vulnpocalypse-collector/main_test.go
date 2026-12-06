@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"encoding/base64"
 	"encoding/json"
 	"net"
 	"net/http"
@@ -102,15 +101,18 @@ func TestChecksCommand(t *testing.T) {
 	}
 }
 
-func TestSendRequiresPolicyBeforeNetwork(t *testing.T) {
+// TestSendWithoutReportKey: before the owner logs in once, the account does
+// not have a report key; the collector says so and sends nothing.
+func TestSendWithoutReportKey(t *testing.T) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	requests := make(chan struct{}, 1)
-	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		requests <- struct{}{}
-		w.WriteHeader(http.StatusBadRequest)
+	var paths []string
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		paths = append(paths, r.URL.Path)
+		w.WriteHeader(http.StatusConflict)
+		w.Write([]byte(`{"error":"no_report_key","message":"The account does not have a report key yet."}`))
 	})}
 	go srv.Serve(ln)
 	defer srv.Close()
@@ -118,17 +120,13 @@ func TestSendRequiresPolicyBeforeNetwork(t *testing.T) {
 	root, in := fixture(t)
 	root.Mode("etc/vulnpocalypse/collector.conf", "KEY=vp_agent_test\nURL=http://"+ln.Addr().String()+"\nNAME=web one\nMODE=binary\n", 0o600).
 		File("etc/vulnpocalypse/server-id", "6f1d2c3a-8b7e-4f50-9a21-0c4d5e6f7a8b\n")
-	state := filepath.Join(t.TempDir(), "state")
 	var stdout, stderr bytes.Buffer
-	code := run([]string{"send", "--no-sbom", "--root", root.Dir, "--input", in.Dir, "--state", state}, &stdout, &stderr)
-	if code != 1 || !strings.Contains(stderr.String(), "set RECIPIENT in collector.conf") {
+	code := run([]string{"send", "--no-sbom", "--root", root.Dir, "--input", in.Dir, "--state", filepath.Join(t.TempDir(), "state")}, &stdout, &stderr)
+	if code != 1 || !strings.Contains(stderr.String(), "Log in to the dashboard once") {
 		t.Fatalf("exit %d: %s %s", code, stdout.String(), stderr.String())
 	}
-	if len(requests) != 0 {
-		t.Fatal("collector sent a request without a policy or findings key")
-	}
-	if _, err := os.Stat(state); !os.IsNotExist(err) {
-		t.Fatalf("collector kept local state after refusing the report: %v", err)
+	if strings.Join(paths, " ") != "/api/v2/report-key" {
+		t.Fatalf("requests %v", paths)
 	}
 }
 
@@ -174,19 +172,5 @@ func TestLimit(t *testing.T) {
 	if len(res.rep.Checks) != 2000 || len(res.rep.SBOMs) != 100 || len(res.rep.Errors) != 2 ||
 		res.rep.Errors[0] != "package lists: 120, only the first 100 are sent" {
 		t.Errorf("checks %d sboms %d errors %v", len(res.rep.Checks), len(res.rep.SBOMs), res.rep.Errors)
-	}
-}
-
-func TestSendPolicyFromRecipient(t *testing.T) {
-	root := t.TempDir()
-	recipient := base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{9}, 32))
-	p, err := sendPolicy(options{root: root}, recipient)
-	if err != nil || p.Endpoint != "http://68.164.5.122:18429" || !bytes.Equal(p.Recipient, bytes.Repeat([]byte{9}, 32)) {
-		t.Fatalf("built-in policy: %v %+v", err, p)
-	}
-	for _, bad := range []string{"", "not base64!", base64.StdEncoding.EncodeToString([]byte("short"))} {
-		if _, err := sendPolicy(options{root: root}, bad); err == nil {
-			t.Errorf("accepted RECIPIENT %q", bad)
-		}
 	}
 }

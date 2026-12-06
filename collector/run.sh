@@ -16,7 +16,10 @@
 #   2. image step: reads only the saved images, as an unprivileged user,
 #      without network, with memory and time limits
 #   3. report step: reads only the results of steps 1 and 2, as an
-#      unprivileged user; it prints the summary and, for send, sends them
+#      unprivileged user; it prints the summary. For send, it downloads the
+#      known vulnerabilities of the Linux releases and package types of the
+#      scan, matches them with Trivy, and sends the findings sealed to the
+#      report key of the account, with their counts by severity
 set -u
 umask 077
 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
@@ -25,11 +28,10 @@ LIB=/usr/local/lib/vulnpocalypse
 # the VULNPOCALYPSE_* variables change paths and names for tests
 CONF=${VULNPOCALYPSE_CONF:-/etc/vulnpocalypse/collector.conf}
 STATE=${VULNPOCALYPSE_STATE:-/var/lib/vulnpocalypse}
-POLICY=/etc/vulnpocalypse/attestation-policy.json
 # Docker mode: the collector image by its digest, so the registry cannot hand out
 # other content. collector/build.sh writes the digest at release; the registry
 # name registry.invalid is a placeholder until the image is published.
-IMAGE=${VULNPOCALYPSE_IMAGE:-ghcr.io/cdutsov/vulnpocalypse/collector:0.5.3@sha256:c4a4ea60efaa80c9a7c654cc1ac8363e80a2ecea392a43b2c5a123c7df3aafaf}
+IMAGE=${VULNPOCALYPSE_IMAGE:-ghcr.io/cdutsov/vulnpocalypse/collector:0.6.1@sha256:97fe42a61bc7131b5dac2acb7302419e73db1da1317852d8303e6b16e0986f51}
 CONTAINER=${VULNPOCALYPSE_CONTAINER:-vulnpocalypse-collector}
 setting() { sed -n "s/^$1=//p" "$CONF" 2>/dev/null | tail -n 1 | tr -d "\"'"; }
 has() { command -v "$1" >/dev/null 2>&1; }
@@ -134,13 +136,6 @@ if [ -f "$CONF" ]; then
 	case ${2:-} in *[2367]? | *[2367]) die "group or others may write $CONF: chmod 600 $CONF and check its content" ;; esac
 	case ${2:-} in *[1-7]? | *[1-7]) chmod 600 "$CONF" && echo "run.sh: $CONF was readable by group or others, set to mode 600" >&2 ;; esac
 	conf=--config
-fi
-if [ "$cmd" = send ] && [ -z "$dry" ]; then
-	# the built-in policy with RECIPIENT of collector.conf, or a policy file
-	[ -f "$POLICY" ] || [ -n "$(setting RECIPIENT)" ] ||
-		die "set RECIPIENT in $CONF to your public findings key (install.sh --recipient KEY) before sending"
-	# The report process has a separate UID. Check ownership before mounting.
-	[ ! -f "$POLICY" ] || [ "$(stat -L -c %u "$POLICY")" = 0 ] || die "the attestation policy must be owned by root"
 fi
 MODE=$(setting MODE) IMAGES=$(setting IMAGES) PATHS=$(setting PATHS | tr ',' ' ')
 # without collector.conf (a try-once run): Docker when it runs, else the binary
@@ -407,15 +402,14 @@ if [ "$MODE" = docker ]; then
 
 	# --- 3. report step: user nobody, no capabilities, only the saved scan.
 	report_step() {
-		net=none polmount=""
-		# send: the network and the attestation policy (read-only)
-		[ "$1" = send ] && [ -z "$dry" ] && net=bridge && [ -f "$POLICY" ] && polmount="-v $POLICY:$POLICY:ro"
-		# shellcheck disable=SC2086 # polmount is empty or one -v option
+		net=none
+		# send: the network, and room in /tmp for the advisories and Trivy
+		[ "$1" = send ] && [ -z "$dry" ] && net=bridge
 		cat "$W/host.json" "$W/images.json" | docker run --rm -i --name "$CONTAINER-report" --network "$net" --user 65534:65534 \
-			--cpus 1 --memory 512m --cpu-shares 256 --pids-limit 100 \
-			--read-only --tmpfs /tmp:size=64m --cap-drop ALL --security-opt no-new-privileges \
+			--cpus 1 --memory 1g --cpu-shares 256 --pids-limit 100 \
+			--read-only --tmpfs /tmp:size=512m --cap-drop ALL --security-opt no-new-privileges \
 			-e HTTPS_PROXY -e https_proxy -e NO_PROXY -e no_proxy -e VULNPOCALYPSE_COLOR \
-			-v "$W/keep:/keep" $polmount "$IMAGE" report "$@" --state /keep --time-limit 30m
+			-v "$W/keep:/keep" "$IMAGE" report "$@" --state /keep --time-limit 30m
 	}
 	report_output=/keep/payload.json
 else
@@ -453,7 +447,7 @@ fi
 
 if [ "$cmd" = send ] && [ -z "$dry" ]; then
 	case $(setting URL) in
-	https://*) transport="The collector encrypts the report in transit with HTTPS (TLS)." ;;
+	https://*) transport="The collector matches the packages here and seals the findings to the report key of your account; the service reads only their counts. HTTPS (TLS) protects the transfer." ;;
 	*) transport="" ;;
 	esac
 fi

@@ -5,21 +5,23 @@
 #
 #   sudo sh install.sh [--name NAME] [--paths "/srv/app /opt/tool"]
 #                      [--images all|none|"img1 img2"] [--mode docker|binary]
-#                      [--recipient KEY] [--yes | --no-send]
+#                      [--yes | --no-send]
 #   sudo sh install.sh --update          fetch the latest installer and use the key and
 #                                        settings of the installed collector
 #   sudo sh install.sh --uninstall       remove everything this script made
 #
-# The collector key does not go on the command line, where sudo logs it and ps
-# shows it. On a terminal, install.sh asks for it (the input is not shown).
-# Without a terminal: --key-file FILE, --key - (the key on standard input), or
-# the environment variable VULNPOCALYPSE_KEY.
+# On a terminal, install.sh signs in with your account: it prints a link, you
+# log in and confirm the code shown, and the collector gets its own key.
+# Without a terminal: a key from the Keys page of the dashboard with
+# --key-file FILE, --key - (the key on standard input) or the environment
+# variable VULNPOCALYPSE_KEY. The key does not go on the command line, where
+# sudo logs it and ps shows it.
 #
-# Reports are encrypted on this server to the measured worker, which encrypts
-# the findings to your public findings key (--recipient; install.sh asks for
-# it on a terminal; or VULNPOCALYPSE_RECIPIENT). Make the key pair in the Vulnpocalypse Reader or with
-# vulnpocalypse-collector privacy-keygen on the computer where you read
-# findings. --attestation-policy FILE replaces the built-in policy.
+# The collector matches the packages of this server against the known
+# vulnerabilities of its Linux releases and package types, which it downloads
+# from the service. The package lists stay on this server. The findings are
+# sealed to the report key of your account, which opens only in your browser
+# after you log in. The service reads their counts by severity.
 #
 # What it does:
 #  1. checks that it runs as root on Linux (amd64 or arm64)
@@ -46,14 +48,14 @@
 # removes those files; --uninstall removes them too.
 set -eu
 
-VERSION=0.5.3
+VERSION=0.6.1
 URL=https://vulnpocalypse.invalid                    # the service; the site fills it in
 DOWNLOAD=https://vulnpocalypse.invalid/dl/collector      # where the collector binaries are served
 INSTALLER_URL=${URL%/}/install.sh
 # Docker mode: the image by its digest (collector/build.sh writes it; registry.invalid is a placeholder)
-IMAGE=ghcr.io/cdutsov/vulnpocalypse/collector:0.5.3@sha256:c4a4ea60efaa80c9a7c654cc1ac8363e80a2ecea392a43b2c5a123c7df3aafaf
-COLLECTOR_SHA256_amd64=d40ccb53dd1b9810117e81fbd59461c8838e9c87114d2d4c633e946cd0cf75d3
-COLLECTOR_SHA256_arm64=bd1b2484997b5c87b0c288e23783d7b3fa1c5e540f44aca5fa4b503aa3e9c36d
+IMAGE=ghcr.io/cdutsov/vulnpocalypse/collector:0.6.1@sha256:97fe42a61bc7131b5dac2acb7302419e73db1da1317852d8303e6b16e0986f51
+COLLECTOR_SHA256_amd64=f30aa8174c7af9215175fc39369099645a1a66e5e0f2a8ec864f348671fb85b7
+COLLECTOR_SHA256_arm64=c034533105a500537edb24532c4cc6f30b9faff691f7f6e9dcd6dc1d37bd102e
 TRIVY_VERSION=0.76.2                               # from github.com/aquasecurity/trivy releases
 TRIVY_SHA256_amd64=bc0fc726e017b8927a62b2d3531d7a84ee01769daf5c99ed866dced54089fdbf
 TRIVY_SHA256_arm64=ab9d51f86e6a5fb936f605faff6b593ac51bc378fff4d3e8b9d58358b9c367c3
@@ -146,15 +148,13 @@ has() { command -v "$1" >/dev/null 2>&1; }
 random() { od -An -N2 -tu2 /dev/urandom | tr -d ' \n'; }
 
 KEY=${VULNPOCALYPSE_KEY:-} KEY_FROM="" NAME="" PATHS="" IMAGES="" EXCLUDE_IMAGES="" MODE="" YES="" NOSEND="" UNINSTALL="" UPDATE="" FROM=""
-URL_SET="" PATHS_SET="" DOWNLOADED="" POLICY_FROM="" RECIPIENT=${VULNPOCALYPSE_RECIPIENT:-}
+URL_SET="" PATHS_SET="" DOWNLOADED="" SIGN_IN=""
 parse_options() {
 	while [ $# -gt 0 ]; do
 		case $1 in
 		--key) [ "${2:-}" = - ] || die "the key does not go on the command line (sudo logs it): leave --key out and paste it when asked, or use --key-file FILE or --key - (standard input)"
 			KEY_FROM=stdin; shift ;;
 		--key-file) KEY_FROM=${2:?--key-file needs a file}; shift ;;
-		--attestation-policy) POLICY_FROM=${2:?--attestation-policy needs a file}; shift ;;
-		--recipient) RECIPIENT=${2:?--recipient needs the public findings key}; shift ;;
 		--url) URL=$2 URL_SET=1; shift ;;
 		--name) NAME=$2; shift ;;
 		--paths) PATHS=$2 PATHS_SET=1; shift ;;
@@ -231,10 +231,6 @@ uninstall() {
 	ok "The collector is removed. To erase its data on our side, delete the server in the dashboard."
 }
 if [ -n "$UNINSTALL" ]; then uninstall; exit 0; fi
-if [ -n "$POLICY_FROM" ]; then
-	[ -f "$POLICY_FROM" ] && [ -r "$POLICY_FROM" ] || die "cannot read attestation policy $POLICY_FROM"
-	[ "$(wc -c <"$POLICY_FROM")" -le 32768 ] || die "the attestation policy exceeds 32 KiB"
-fi
 
 # Keep the release site from this script. The upload URL may be set separately.
 refresh_installer() (
@@ -275,41 +271,24 @@ if [ -n "$UPDATE" ]; then
 	[ -n "$IMAGES" ] || IMAGES=$(setting IMAGES)
 	[ -n "$MODE" ] || MODE=$(setting MODE)
 	EXCLUDE_IMAGES=$(setting EXCLUDE_IMAGES)
-	[ -n "$RECIPIENT" ] || RECIPIENT=$(setting RECIPIENT)
 	OLD_IMAGE=$(installed_image)
 	OLD_VERSION=$(printf %s "$OLD_IMAGE" | sed -n 's/.*:\([0-9][0-9a-z.-]*\)@sha256:.*/\1/p')
 fi
 [ -n "$IMAGES" ] || IMAGES=all
 
-# the key: from a file, standard input, VULNPOCALYPSE_KEY or the terminal
+# the key: from a file, standard input, VULNPOCALYPSE_KEY, or on a terminal
+# from the sign-in once the collector is downloaded
 if [ "$KEY_FROM" = stdin ]; then
 	IFS= read -r KEY || [ -n "$KEY" ] || die "--key -: standard input is empty"
 elif [ -n "$KEY_FROM" ]; then
 	[ -r "$KEY_FROM" ] || die "--key-file: cannot read $KEY_FROM"
 	KEY=$(head -n 1 "$KEY_FROM")
 elif [ -z "$KEY" ] && [ -t 0 ]; then
-	printf '%sCollector key (Keys page of the dashboard; the input is not shown):%s ' "$BOLD" "$OFF"
-	stty -echo 2>/dev/null || true
-	IFS= read -r KEY || true
-	stty echo 2>/dev/null || true
-	say ""
+	SIGN_IN=1
 fi
 KEY=$(printf %s "$KEY" | tr -d '\r\n ')
-[ -n "$KEY" ] || die "the collector key is missing: create one on the Keys page of the dashboard, then run this again on a terminal, or use --key-file FILE, --key - or VULNPOCALYPSE_KEY"
+[ -n "$KEY" ] || [ -n "$SIGN_IN" ] || die "the collector key is missing: run this again on a terminal to sign in, or create a key on the Keys page of the dashboard and use --key-file FILE, --key - or VULNPOCALYPSE_KEY"
 case $KEY in *[!A-Za-z0-9_-]*) die "the key has characters other than letters, digits, _ and -" ;; esac
-
-# the public findings key: reports are encrypted to it (not secret)
-if [ -z "$RECIPIENT" ] && [ -z "$POLICY_FROM" ] && [ ! -f "$CONF_DIR/attestation-policy.json" ] && [ -t 0 ]; then
-	printf '%sPublic findings key (from the Vulnpocalypse Reader or privacy-keygen):%s ' "$BOLD" "$OFF"
-	IFS= read -r RECIPIENT || true
-fi
-RECIPIENT=$(printf %s "$RECIPIENT" | tr -d '\r\n ')
-if [ -n "$RECIPIENT" ]; then
-	printf %s "$RECIPIENT" | grep -Eq '^[A-Za-z0-9+/]{43}=$' ||
-		die "the public findings key is 44 characters of base64 ending in = (the Reader and privacy-keygen print it)"
-elif [ -z "$POLICY_FROM" ] && [ ! -f "$CONF_DIR/attestation-policy.json" ]; then
-	die "the public findings key is missing: give it with --recipient KEY (make one in the Vulnpocalypse Reader or with privacy-keygen)"
-fi
 case $(uname -m) in
 x86_64 | amd64) ARCH=amd64 ;;
 aarch64 | arm64) ARCH=arm64 ;;
@@ -389,6 +368,23 @@ else
 		fi
 	fi
 fi
+
+# the sign-in: you confirm the code in the browser, and the service sends a
+# new collector key for this server
+if [ -n "$SIGN_IN" ]; then
+	bold "Sign in to connect this server to your account"
+	if [ "$MODE" = docker ]; then
+		say "+ docker run --rm --user 65534:65534 --read-only --cap-drop ALL $IMAGE login --url $URL --name \"$NAME\""
+		KEY=$(docker run --rm --user 65534:65534 --read-only --cap-drop ALL --security-opt no-new-privileges \
+			-e HTTPS_PROXY -e https_proxy -e NO_PROXY -e no_proxy "$IMAGE" login --url "$URL" --name "$NAME") || die "the sign-in failed; nothing was configured"
+	else
+		say "+ $LIB/vulnpocalypse-collector login --url $URL --name \"$NAME\""
+		KEY=$("$LIB/vulnpocalypse-collector" login --url "$URL" --name "$NAME") || die "the sign-in failed; nothing was configured"
+	fi
+	KEY=$(printf %s "$KEY" | tr -d '\r\n ')
+	case $KEY in "" | *[!A-Za-z0-9_-]*) die "the sign-in did not give a valid key" ;; esac
+	ok "This server has its own collector key."
+fi
 # once a day at a random time between 01:00 and 05:59 (local time); --update
 # keeps the time of the installed timer or cron line
 r=$(($(random) % 300))
@@ -433,16 +429,13 @@ fi
 run mkdir -p "$LIB" "$CONF_DIR"
 run mkdir -p -m 700 "$STATE"
 
-if [ -n "$POLICY_FROM" ] && [ ! "$POLICY_FROM" -ef "$CONF_DIR/attestation-policy.json" ]; then
-	write "$CONF_DIR/attestation-policy.json" 644 <"$POLICY_FROM"
-fi
-
+# the attestation policy of collectors before 0.6.0
+if [ -f "$CONF_DIR/attestation-policy.json" ]; then run rm -f "$CONF_DIR/attestation-policy.json"; fi
 write "$CONF_DIR/collector.conf" 600 <<EOF
 # Vulnpocalypse collector settings. The collector reads KEY=value lines; a shell does not run this file.
 # KEY: collector key (upload only). URL: the service. NAME: the server name in the dashboard.
 # PATHS: app directories whose lockfiles are scanned. IMAGES: all, none or a list of images.
 # EXCLUDE_IMAGES: images that are not scanned. MODE: docker or binary.
-# RECIPIENT: the public findings key; only its private key opens the findings.
 KEY=$KEY
 URL=$URL
 NAME=$NAME
@@ -450,7 +443,6 @@ MODE=$MODE
 PATHS=$PATHS
 IMAGES=$IMAGES
 EXCLUDE_IMAGES=$EXCLUDE_IMAGES
-RECIPIENT=$RECIPIENT
 EOF
 if [ ! -s "$CONF_DIR/server-id" ]; then
 	id=$(cat /proc/sys/kernel/random/uuid)
@@ -476,7 +468,10 @@ write "$LIB/run.sh" 755 <<'RUN_SH'
 #   2. image step: reads only the saved images, as an unprivileged user,
 #      without network, with memory and time limits
 #   3. report step: reads only the results of steps 1 and 2, as an
-#      unprivileged user; it prints the summary and, for send, sends them
+#      unprivileged user; it prints the summary. For send, it downloads the
+#      known vulnerabilities of the Linux releases and package types of the
+#      scan, matches them with Trivy, and sends the findings sealed to the
+#      report key of the account, with their counts by severity
 set -u
 umask 077
 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
@@ -485,11 +480,10 @@ LIB=/usr/local/lib/vulnpocalypse
 # the VULNPOCALYPSE_* variables change paths and names for tests
 CONF=${VULNPOCALYPSE_CONF:-/etc/vulnpocalypse/collector.conf}
 STATE=${VULNPOCALYPSE_STATE:-/var/lib/vulnpocalypse}
-POLICY=/etc/vulnpocalypse/attestation-policy.json
 # Docker mode: the collector image by its digest, so the registry cannot hand out
 # other content. collector/build.sh writes the digest at release; the registry
 # name registry.invalid is a placeholder until the image is published.
-IMAGE=${VULNPOCALYPSE_IMAGE:-ghcr.io/cdutsov/vulnpocalypse/collector:0.5.3@sha256:c4a4ea60efaa80c9a7c654cc1ac8363e80a2ecea392a43b2c5a123c7df3aafaf}
+IMAGE=${VULNPOCALYPSE_IMAGE:-ghcr.io/cdutsov/vulnpocalypse/collector:0.6.1@sha256:97fe42a61bc7131b5dac2acb7302419e73db1da1317852d8303e6b16e0986f51}
 CONTAINER=${VULNPOCALYPSE_CONTAINER:-vulnpocalypse-collector}
 setting() { sed -n "s/^$1=//p" "$CONF" 2>/dev/null | tail -n 1 | tr -d "\"'"; }
 has() { command -v "$1" >/dev/null 2>&1; }
@@ -594,13 +588,6 @@ if [ -f "$CONF" ]; then
 	case ${2:-} in *[2367]? | *[2367]) die "group or others may write $CONF: chmod 600 $CONF and check its content" ;; esac
 	case ${2:-} in *[1-7]? | *[1-7]) chmod 600 "$CONF" && echo "run.sh: $CONF was readable by group or others, set to mode 600" >&2 ;; esac
 	conf=--config
-fi
-if [ "$cmd" = send ] && [ -z "$dry" ]; then
-	# the built-in policy with RECIPIENT of collector.conf, or a policy file
-	[ -f "$POLICY" ] || [ -n "$(setting RECIPIENT)" ] ||
-		die "set RECIPIENT in $CONF to your public findings key (install.sh --recipient KEY) before sending"
-	# The report process has a separate UID. Check ownership before mounting.
-	[ ! -f "$POLICY" ] || [ "$(stat -L -c %u "$POLICY")" = 0 ] || die "the attestation policy must be owned by root"
 fi
 MODE=$(setting MODE) IMAGES=$(setting IMAGES) PATHS=$(setting PATHS | tr ',' ' ')
 # without collector.conf (a try-once run): Docker when it runs, else the binary
@@ -867,15 +854,14 @@ if [ "$MODE" = docker ]; then
 
 	# --- 3. report step: user nobody, no capabilities, only the saved scan.
 	report_step() {
-		net=none polmount=""
-		# send: the network and the attestation policy (read-only)
-		[ "$1" = send ] && [ -z "$dry" ] && net=bridge && [ -f "$POLICY" ] && polmount="-v $POLICY:$POLICY:ro"
-		# shellcheck disable=SC2086 # polmount is empty or one -v option
+		net=none
+		# send: the network, and room in /tmp for the advisories and Trivy
+		[ "$1" = send ] && [ -z "$dry" ] && net=bridge
 		cat "$W/host.json" "$W/images.json" | docker run --rm -i --name "$CONTAINER-report" --network "$net" --user 65534:65534 \
-			--cpus 1 --memory 512m --cpu-shares 256 --pids-limit 100 \
-			--read-only --tmpfs /tmp:size=64m --cap-drop ALL --security-opt no-new-privileges \
+			--cpus 1 --memory 1g --cpu-shares 256 --pids-limit 100 \
+			--read-only --tmpfs /tmp:size=512m --cap-drop ALL --security-opt no-new-privileges \
 			-e HTTPS_PROXY -e https_proxy -e NO_PROXY -e no_proxy -e VULNPOCALYPSE_COLOR \
-			-v "$W/keep:/keep" $polmount "$IMAGE" report "$@" --state /keep --time-limit 30m
+			-v "$W/keep:/keep" "$IMAGE" report "$@" --state /keep --time-limit 30m
 	}
 	report_output=/keep/payload.json
 else
@@ -913,7 +899,7 @@ fi
 
 if [ "$cmd" = send ] && [ -z "$dry" ]; then
 	case $(setting URL) in
-	https://*) transport="The collector encrypts the report in transit with HTTPS (TLS)." ;;
+	https://*) transport="The collector matches the packages here and seals the findings to the report key of your account; the service reads only their counts. HTTPS (TLS) protects the transfer." ;;
 	*) transport="" ;;
 	esac
 fi

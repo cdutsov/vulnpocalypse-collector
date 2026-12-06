@@ -23,7 +23,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -37,6 +36,7 @@ import (
 	"vulnpocalypse-collector/internal/checks"
 	"vulnpocalypse-collector/internal/confidential"
 	"vulnpocalypse-collector/internal/hostfs"
+	"vulnpocalypse-collector/internal/match"
 	"vulnpocalypse-collector/internal/report"
 	"vulnpocalypse-collector/internal/sbom"
 	"vulnpocalypse-collector/internal/upload"
@@ -52,9 +52,8 @@ Commands:
   send      collect and send the report to the URL of collector.conf
   checks    run the local checks only and print them
   version   print the versions of the collector and Trivy
-  privacy-keygen   create a local findings key
-  privacy-open     verify and decrypt a downloaded report
-  privacy-attest   verify the worker and print its public signing key
+  login     sign in for install.sh: prints the link to confirm on stderr and the
+            new collector key on stdout (--url, --name)
 
 Steps of run.sh (each one process):
   host      the host part (files, checks, host and PATHS package lists) as JSON on stdout
@@ -71,9 +70,8 @@ Flags:
   --state DIR      state directory for the collector (default /var/lib/vulnpocalypse)
   --trivy PATH     the Trivy binary (default /usr/local/lib/vulnpocalypse/trivy or trivy on PATH)
   --mode MODE      docker or binary, as reported (default: MODE of collector.conf)
-  --attestation-policy FILE   a policy other than the built-in production policy (default:
-                              /etc/vulnpocalypse/attestation-policy.json if present, else the
-                              built-in policy with RECIPIENT of collector.conf)
+  --url URL        the service (login)
+  --name NAME      the name of the server for the sign-in page (login)
   --time-limit D   stop after this time (for example 30m); 0 for none
 `
 
@@ -88,8 +86,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 	cmd := args[0]
 	rest := args[1:]
-	if cmd == "privacy-keygen" || cmd == "privacy-open" || cmd == "privacy-attest" {
-		return runPrivacy(cmd, rest, stdout, stderr)
+	if cmd == "login" {
+		return runLogin(rest, stdout, stderr)
 	}
 	reportCmd := ""
 	if cmd == "report" {
@@ -107,7 +105,6 @@ func run(args []string, stdout, stderr io.Writer) int {
 	fs.StringVar(&o.output, "output", "", "")
 	fs.BoolVar(&o.explain, "explain", false, "")
 	fs.StringVar(&o.config, "config", "", "")
-	fs.StringVar(&o.policy, "attestation-policy", "", "")
 	fs.StringVar(&o.root, "root", "/", "")
 	fs.StringVar(&o.input, "input", "", "")
 	fs.StringVar(&o.state, "state", "/var/lib/vulnpocalypse", "")
@@ -331,65 +328,94 @@ func finish(cmd string, o options, res *result, start time.Time, t, et *tty) int
 	c := upload.Client{URL: res.cfg.URL, Key: res.cfg.Key, UserAgent: "vulnpocalypse-collector/" + version}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
 	defer cancel()
-	return sendPrivate(ctx, c, o, res.cfg.Recipient, res.rep.Server.ID, gz, t, et)
+	return sendSealed(ctx, c, o, res, t, et)
 }
 
-// The policy and the findings key are separate from the website credentials.
-func sendPrivate(ctx context.Context, c upload.Client, o options, recipient, serverID string, gz []byte, t, et *tty) int {
-	policy, err := sendPolicy(o, recipient)
+// sendSealed matches the package lists on this server against the advisories
+// of their releases and package types, seals the report to the report key of
+// the account and sends it with the counts by severity. The package lists do
+// not leave the server.
+func sendSealed(ctx context.Context, c upload.Client, o options, res *result, t, et *tty) int {
+	stop := t.spin("Matching the packages against the known vulnerabilities")
+	counts, body, err := sealReport(ctx, c, o, res)
+	stop()
 	if err == nil {
-		err = sendEncryptedReport(ctx, c, policy, serverID, gz, t)
+		var resp *upload.Response
+		resp, err = c.SendSealed(ctx, res.rep.Server.ID, body)
+		if err == nil {
+			if counts.Unchecked > 0 {
+				t.printf("Not checked: %d package lists (the report says why).\n", counts.Unchecked)
+			}
+			if counts.Total() == 0 {
+				t.printf("Report sent: no known vulnerabilities in the checked package lists.\n")
+			} else {
+				t.printf("Report sent: %d critical, %d high, %d medium, %d low, %d unknown.\n",
+					counts.Critical, counts.High, counts.Medium, counts.Low, counts.Unknown)
+			}
+			if counts.KEV > 0 {
+				t.printf("Known exploited (CISA KEV): %d.\n", counts.KEV)
+			}
+			if resp.URL != "" {
+				t.printf("The full report opens on %s\n", resp.URL)
+			}
+			return 0
+		}
 	}
-	if err != nil {
-		et.printf("vulnpocalypse-collector: confidential send failed: %s\n", report.Printable(err.Error()))
+	var se *upload.StatusError
+	if errors.As(err, &se) && se.Code() == "no_report_key" {
+		et.printf("vulnpocalypse-collector: the account does not have a report key yet. Log in to the dashboard once, then run the collector again.\n")
 		return 1
 	}
-	return 0
+	et.printf("vulnpocalypse-collector: send failed: %s\n", report.Printable(err.Error()))
+	return 1
 }
 
-// sendPolicy is the policy of --attestation-policy, else of
-// /etc/vulnpocalypse/attestation-policy.json, else the built-in production
-// policy for the public findings key of RECIPIENT in collector.conf.
-func sendPolicy(o options, recipient string) (*confidential.Policy, error) {
-	path := o.policy
-	if path == "" {
-		if p, _ := hostfs.New(o.root).Host("/etc/vulnpocalypse/attestation-policy.json"); fileExists(p) {
-			path = p
-		}
-	}
-	if path != "" {
-		policy, err := readPolicy(path)
-		if err != nil {
-			return nil, fmt.Errorf("read attestation policy: %w", err)
-		}
-		return policy, nil
-	}
-	if recipient == "" {
-		return nil, errors.New("set RECIPIENT in collector.conf to the public findings key (install.sh --recipient KEY)")
-	}
-	key, err := base64.StdEncoding.DecodeString(recipient)
+func sealReport(ctx context.Context, c upload.Client, o options, res *result) (match.Counts, []byte, error) {
+	key, err := c.ReportKey(ctx)
 	if err != nil {
-		return nil, errors.New("RECIPIENT in collector.conf is not a base64 public findings key")
+		return match.Counts{}, nil, err
 	}
-	return confidential.ProductionPolicy(key)
-}
-
-func fileExists(path string) bool {
-	_, err := os.Lstat(path)
-	return err == nil
-}
-
-func sendEncryptedReport(ctx context.Context, c upload.Client, policy *confidential.Policy, serverID string, gz []byte, t *tty) error {
-	encrypted, err := c.SealReport(ctx, policy, gz)
+	dir, err := os.MkdirTemp("", "advisories-")
 	if err != nil {
-		return err
+		return match.Counts{}, nil, err
 	}
-	resp, err := c.SendEncrypted(ctx, serverID, encrypted)
+	defer os.RemoveAll(dir)
+	releases, types := match.Needs(res.rep.SBOMs)
+	advisories, err := c.AdvisoryPart(ctx, releases, types, dir)
 	if err != nil {
-		return err
+		return match.Counts{}, nil, fmt.Errorf("download the advisories: %w", err)
 	}
-	t.printf("Encrypted report %d queued.\n", resp.ID)
-	return nil
+	kev, err := c.KEVList(ctx)
+	if err != nil {
+		return match.Counts{}, nil, fmt.Errorf("download the KEV list: %w", err)
+	}
+	targets := match.Matcher{Bin: trivyBin(o.trivy), DB: dir, Covered: advisories.Covered}.Targets(res.rep.SBOMs)
+	counts := match.Count(targets, kev)
+	rep := res.rep
+	rep.SBOMs = nil
+	plain, err := json.Marshal(struct {
+		Report  report.Report  `json:"report"`
+		Targets []match.Target `json:"targets"`
+	}{rep, targets})
+	if err != nil {
+		return counts, nil, err
+	}
+	envelope, err := confidential.Seal(key, upload.Gzip(plain), confidential.Report)
+	if err != nil {
+		return counts, nil, err
+	}
+	var at *time.Time
+	if !advisories.UpdatedAt.IsZero() {
+		at = &advisories.UpdatedAt
+	}
+	body, err := json.Marshal(struct {
+		Report      confidential.Envelope `json:"report"`
+		Key         []byte                `json:"key"`
+		Counts      match.Counts          `json:"counts"`
+		DBUpdatedAt *time.Time            `json:"db_updated_at,omitempty"`
+		Name        string                `json:"name,omitempty"`
+	}{envelope, key, counts, at, res.rep.Server.Name})
+	return counts, body, err
 }
 
 func printSummary(t *tty, res *result, size, gzSize int, took time.Duration) {

@@ -58,6 +58,9 @@ type Collector struct {
 	Version      string `json:"version"`
 	Mode         string `json:"mode"` // docker, binary, ci
 	TrivyVersion string `json:"trivy_version,omitempty"`
+	// WithoutRoot: the run did not have root on the host, so the checks
+	// that need it report unknown and the report has no runtime part
+	WithoutRoot bool `json:"without_root,omitempty"`
 }
 
 type Server struct {

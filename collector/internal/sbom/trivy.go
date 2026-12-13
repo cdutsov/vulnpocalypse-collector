@@ -40,7 +40,9 @@ var offline = []string{
 
 // Version returns the Trivy version ("0.75.0").
 func (t Trivy) Version() (string, error) {
-	out, err := exec.Command(t.Bin, "--version").Output()
+	cmd := exec.Command(t.Bin, "--version")
+	cmd.Dir = "/" // as in run: the directory of the caller may be closed to this user
+	out, err := cmd.Output()
 	if err != nil {
 		return "", fmt.Errorf("%s --version: %w", t.Bin, err)
 	}
@@ -71,6 +73,11 @@ func (t Trivy) run(args ...string) ([]byte, error) {
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	cmd.Env = append(os.Environ(), "TMPDIR="+cache)
+	// Trivy 0.76.2 applies the relative --skip-dirs of a rootfs scan of /
+	// only when it starts in /: from another directory it scanned all of /
+	// and stopped at the first Java archive. The daily timer starts in /;
+	// a run by hand from /root did not.
+	cmd.Dir = "/"
 	// Trivy ends with the collector (time limit of a step)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL}
 	if err := cmd.Run(); err != nil {

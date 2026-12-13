@@ -14,7 +14,8 @@
    "properties": {
     "version": {"type": "string", "maxLength": 40},
     "mode": {"enum": ["docker", "binary", "ci"]},
-    "trivy_version": {"type": "string", "maxLength": 40}
+    "trivy_version": {"type": "string", "maxLength": 40},
+    "without_root": {"type": "boolean", "description": "The collector ran without root on the host: the checks that need root report unknown and the runtime part is missing"}
    }
   },
   "server": {

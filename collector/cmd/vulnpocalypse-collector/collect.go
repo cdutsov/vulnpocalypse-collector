@@ -28,6 +28,7 @@ import (
 type options struct {
 	root, input, config, state, trivy, mode, output string
 	dryRun, explain, noSBOM                         bool
+	withoutRoot                                     bool // run.sh ran without root
 	timeLimit                                       time.Duration
 }
 
@@ -119,7 +120,16 @@ func loadConfig(o options, f hostfs.FS, needKey bool) (cfg config.Config, id str
 		cfg.Images = "all"
 		notes = append(notes, "collector.conf not found: try-once run with the defaults")
 	}
-	id, err = f.ReadString("/etc/vulnpocalypse/server-id")
+	// install.sh --user keeps server-id next to collector.conf in the home
+	// directory; a root install keeps both in /etc/vulnpocalypse
+	if o.config != "" {
+		if b, rerr := os.ReadFile(filepath.Join(filepath.Dir(o.config), "server-id")); rerr == nil {
+			id = strings.TrimSpace(string(b))
+		}
+	}
+	if id == "" {
+		id, err = f.ReadString("/etc/vulnpocalypse/server-id")
+	}
 	id = strings.ToLower(id)
 	if err != nil || !uuidRE.MatchString(id) {
 		if needKey {
@@ -181,6 +191,11 @@ func hostPart(o options, needKey bool) (*part, error) {
 	p.Report = r
 	r.Schema = report.Schema
 	r.Collector = report.Collector{Version: version, Mode: mode}
+	// without root on the host: run.sh says so (in Docker mode the host step
+	// is root in its container); the binary started by hand sees its user
+	if o.withoutRoot || (mode == "binary" && os.Geteuid() != 0) {
+		r.Collector.WithoutRoot = true
+	}
 	r.Server = report.Server{ID: id, Name: cfg.Name}
 	r.CollectedAt = time.Now().UTC().Format(time.RFC3339)
 	r.SBOMs = []report.SBOM{}

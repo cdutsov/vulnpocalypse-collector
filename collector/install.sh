@@ -9,6 +9,7 @@
 #   sudo sh install.sh --update          fetch the latest installer and use the key and
 #                                        settings of the installed collector
 #   sudo sh install.sh --uninstall       remove everything this script made
+#   sh install.sh --user [...]           install for your user, without root (below)
 #
 # On a terminal, install.sh signs in with your account: it prints a link, you
 # log in and confirm the code shown, and the collector gets its own key.
@@ -42,20 +43,28 @@
 # this installer's pinned version and the supplied downloads. The update removes
 # the old image in Docker mode and sends a report (--no-send leaves it to the daily run).
 #
+# --user installs for the user who runs it, without root and without sudo:
+# binary mode, the files below the home directory (~/.local/share/vulnpocalypse,
+# ~/.config/vulnpocalypse, ~/.local/state/vulnpocalypse) and a line in the
+# crontab of the user. The checks that need root (effective SSH settings,
+# firewall rules, /etc/shadow, sudoers, the programs that run) report unknown;
+# Docker images are scanned when the user may use Docker. --update and
+# --uninstall need --user as well.
+#
 # Before 0.3.0 the collector was named vulnpocalypse-agent: its settings were in
 # /etc/vulnpocalypse/agent.conf and its timer was vulnpocalypse-agent.timer. An
 # install or --update over it takes the settings and the time from there, then
 # removes those files; --uninstall removes them too.
 set -eu
 
-VERSION=0.6.1
+VERSION=0.6.2
 URL=https://vulnpocalypse.invalid                    # the service; the site fills it in
 DOWNLOAD=https://vulnpocalypse.invalid/dl/collector      # where the collector binaries are served
 INSTALLER_URL=${URL%/}/install.sh
 # Docker mode: the image by its digest (collector/build.sh writes it; registry.invalid is a placeholder)
-IMAGE=ghcr.io/cdutsov/vulnpocalypse/collector:0.6.1@sha256:97fe42a61bc7131b5dac2acb7302419e73db1da1317852d8303e6b16e0986f51
-COLLECTOR_SHA256_amd64=f30aa8174c7af9215175fc39369099645a1a66e5e0f2a8ec864f348671fb85b7
-COLLECTOR_SHA256_arm64=c034533105a500537edb24532c4cc6f30b9faff691f7f6e9dcd6dc1d37bd102e
+IMAGE=ghcr.io/cdutsov/vulnpocalypse/collector:0.6.2@sha256:3636951d076a764c7821dcf97ec5a4aee1635acd5f5a385b0848e8957a661854
+COLLECTOR_SHA256_amd64=82ae621560cfa579fd0601cbb85128f8569420219da003ac7eefbe119ca3015c
+COLLECTOR_SHA256_arm64=0df084e594ae83a604a1fc2265f5f19b0b1c29842e95385b7aabb65eb2e9018a
 TRIVY_VERSION=0.76.2                               # from github.com/aquasecurity/trivy releases
 TRIVY_SHA256_amd64=bc0fc726e017b8927a62b2d3531d7a84ee01769daf5c99ed866dced54089fdbf
 TRIVY_SHA256_arm64=ab9d51f86e6a5fb936f605faff6b593ac51bc378fff4d3e8b9d58358b9c367c3
@@ -148,7 +157,7 @@ has() { command -v "$1" >/dev/null 2>&1; }
 random() { od -An -N2 -tu2 /dev/urandom | tr -d ' \n'; }
 
 KEY=${VULNPOCALYPSE_KEY:-} KEY_FROM="" NAME="" PATHS="" IMAGES="" EXCLUDE_IMAGES="" MODE="" YES="" NOSEND="" UNINSTALL="" UPDATE="" FROM=""
-URL_SET="" PATHS_SET="" DOWNLOADED="" SIGN_IN=""
+URL_SET="" PATHS_SET="" DOWNLOADED="" SIGN_IN="" USER_MODE=""
 parse_options() {
 	while [ $# -gt 0 ]; do
 		case $1 in
@@ -166,6 +175,7 @@ parse_options() {
 		--uninstall) UNINSTALL=1 ;;
 		--update) UPDATE=1 ;;
 		--use-downloaded-installer) DOWNLOADED=1 ;; # the installer fetched by --update
+		--user) USER_MODE=1 ;;
 		*) die "unknown option $1 (see the comments at the top of this file)" ;;
 		esac
 		shift
@@ -173,8 +183,33 @@ parse_options() {
 }
 parse_options "$@"
 
-[ "$(id -u)" = 0 ] || die "run it as root (sudo sh install.sh ...)"
+# SUDO: the prefix of the commands this script suggests
+SUDO="sudo "
+if [ -n "$USER_MODE" ]; then
+	[ "$(id -u)" != 0 ] || die "--user is for an ordinary user; as root, leave it out"
+	[ -n "${HOME:-}" ] && [ -d "$HOME" ] || die "--user needs a home directory (HOME)"
+	[ -z "$MODE" ] || [ "$MODE" = binary ] || die "--user installs in binary mode only"
+	MODE=binary SUDO=""
+	LIB=${XDG_DATA_HOME:-$HOME/.local/share}/vulnpocalypse
+	CONF_DIR=${XDG_CONFIG_HOME:-$HOME/.config}/vulnpocalypse
+	STATE=${XDG_STATE_HOME:-$HOME/.local/state}/vulnpocalypse
+	OLD_CONF=$CONF_DIR/agent.conf
+	# no system files: no timer, no cron.d, no system user
+	UNIT=/nonexistent/vulnpocalypse-collector CRON_D=/nonexistent/vulnpocalypse-collector CRONTAB=/nonexistent/crontab
+	OLD_UNIT=/nonexistent/vulnpocalypse-agent OLD_CRON_D=/nonexistent/vulnpocalypse-agent
+else
+	[ "$(id -u)" = 0 ] || die "run it as root (sudo sh install.sh ...), or for your user without root: sh install.sh --user"
+fi
 [ "$(uname -s)" = Linux ] || die "the collector runs on Linux only"
+
+# the crontab line of an install with --user
+user_cron_line() { crontab -l 2>/dev/null | grep '# vulnpocalypse-collector$' | head -n 1; }
+drop_user_cron() {
+	if has crontab && [ -n "$(user_cron_line)" ]; then
+		say "+ remove the vulnpocalypse-collector line from your crontab"
+		{ crontab -l 2>/dev/null | grep -v '# vulnpocalypse-collector$' || true; } | crontab -
+	fi
+}
 
 # drop_cron_line: removes the line of the collector (and the one of the
 # collector before 0.3.0) from the busybox crontab
@@ -208,6 +243,12 @@ installed_image() {
 
 uninstall() {
 	bold "Removing the Vulnpocalypse collector:"
+	if [ -n "$USER_MODE" ]; then
+		drop_user_cron
+		for d in "$LIB" "$CONF_DIR" "$STATE"; do [ -e "$d" ] && run rm -rf "$d"; done
+		ok "The collector is removed. To erase its data on our side, delete the server in the dashboard."
+		return 0
+	fi
 	if [ -f "$UNIT.timer" ]; then
 		run systemctl disable --now vulnpocalypse-collector.timer || true
 		run rm -f "$UNIT.timer" "$UNIT.service"
@@ -257,7 +298,7 @@ OLD_IMAGE="" OLD_VERSION=""
 if [ -n "$UPDATE" ]; then
 	SETTINGS=$CONF_DIR/collector.conf
 	[ -r "$SETTINGS" ] || SETTINGS=$OLD_CONF
-	[ -r "$SETTINGS" ] || die "--update: $CONF_DIR/collector.conf is missing; install the collector first (sudo sh install.sh)"
+	[ -r "$SETTINGS" ] || die "--update: $CONF_DIR/collector.conf is missing; install the collector first (${SUDO}sh install.sh${USER_MODE:+ --user})"
 	if [ -z "$FROM" ] && [ -z "$DOWNLOADED" ]; then
 		refresh_installer "$@"
 		exit 0
@@ -357,7 +398,7 @@ else
 	run mkdir -p "$LIB"
 	run install -m 755 "$tmp/$collector" "$LIB/vulnpocalypse-collector"
 	run install -m 755 "$tmp/trivy" "$LIB/trivy"
-	if ! id "$SYSUSER" >/dev/null 2>&1; then
+	if [ -z "$USER_MODE" ] && ! id "$SYSUSER" >/dev/null 2>&1; then
 		if has useradd; then
 			run useradd --system --user-group --no-create-home --home-dir /nonexistent --shell /sbin/nologin "$SYSUSER"
 		elif has adduser; then # busybox (Alpine)
@@ -401,6 +442,9 @@ if [ -n "$UPDATE" ]; then
 			at=$(sed -n 's/^\([0-9][0-9]*\) \([0-9][0-9]*\) \* \* \* .*/\2 \1/p' "$f")
 		fi
 	done
+	if [ -z "$at" ] && [ -n "$USER_MODE" ] && has crontab; then
+		at=$(user_cron_line | sed -n 's/^\([0-9][0-9]*\) \([0-9][0-9]*\) \* \* \* .*/\2 \1/p')
+	fi
 	if [ -z "$at" ] && [ -f "$CRONTAB" ]; then
 		at=$(sed -n 's/^\([0-9][0-9]*\) \([0-9][0-9]*\) \* \* \* .*# vulnpocalypse-[a-z]*$/\2 \1/p' "$CRONTAB" | head -n 1)
 	fi
@@ -426,6 +470,7 @@ if [ -f "$CRONTAB" ] && grep -q -e '# vulnpocalypse-collector$' -e '# vulnpocaly
 	say "+ remove the Vulnpocalypse entries from $CRONTAB"
 	drop_cron_line
 fi
+[ -z "$USER_MODE" ] || drop_user_cron
 run mkdir -p "$LIB" "$CONF_DIR"
 run mkdir -p -m 700 "$STATE"
 
@@ -476,14 +521,28 @@ set -u
 umask 077
 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 export PATH
-LIB=/usr/local/lib/vulnpocalypse
+# Without root (an install with install.sh --user, or a try-once run as an
+# ordinary user) the files are below the home directory, and the commands that
+# need root are left out: the checks that need them report unknown.
+ROOT=""
+[ "$(id -u)" = 0 ] && ROOT=1
+if [ -n "$ROOT" ]; then
+	LIB=/usr/local/lib/vulnpocalypse
+	conf_default=/etc/vulnpocalypse/collector.conf state_default=/var/lib/vulnpocalypse
+else
+	# the collector next to this script (install.sh --user), else the one of a root install
+	LIB=$(cd "$(dirname "$0")" 2>/dev/null && pwd)
+	[ -x "$LIB/vulnpocalypse-collector" ] || LIB=/usr/local/lib/vulnpocalypse
+	conf_default=${XDG_CONFIG_HOME:-$HOME/.config}/vulnpocalypse/collector.conf
+	state_default=${XDG_STATE_HOME:-$HOME/.local/state}/vulnpocalypse
+fi
 # the VULNPOCALYPSE_* variables change paths and names for tests
-CONF=${VULNPOCALYPSE_CONF:-/etc/vulnpocalypse/collector.conf}
-STATE=${VULNPOCALYPSE_STATE:-/var/lib/vulnpocalypse}
+CONF=${VULNPOCALYPSE_CONF:-$conf_default}
+STATE=${VULNPOCALYPSE_STATE:-$state_default}
 # Docker mode: the collector image by its digest, so the registry cannot hand out
 # other content. collector/build.sh writes the digest at release; the registry
 # name registry.invalid is a placeholder until the image is published.
-IMAGE=${VULNPOCALYPSE_IMAGE:-ghcr.io/cdutsov/vulnpocalypse/collector:0.6.1@sha256:97fe42a61bc7131b5dac2acb7302419e73db1da1317852d8303e6b16e0986f51}
+IMAGE=${VULNPOCALYPSE_IMAGE:-ghcr.io/cdutsov/vulnpocalypse/collector:0.6.2@sha256:3636951d076a764c7821dcf97ec5a4aee1635acd5f5a385b0848e8957a661854}
 CONTAINER=${VULNPOCALYPSE_CONTAINER:-vulnpocalypse-collector}
 setting() { sed -n "s/^$1=//p" "$CONF" 2>/dev/null | tail -n 1 | tr -d "\"'"; }
 has() { command -v "$1" >/dev/null 2>&1; }
@@ -577,14 +636,18 @@ while [ $# -gt 0 ]; do
 done
 [ -z "$confirm" ] || { [ "$cmd" = send ] && [ -z "$dry" ]; } ||
 	die "--confirm is for send without --dry-run"
-[ "$(id -u)" = 0 ] || die "run it as root (sudo)"
 
-# collector.conf holds the key and the URL: only root may change it
+# collector.conf holds the key and the URL: only its owner may change it (root,
+# or the user of an install with install.sh --user)
 conf=""
 if [ -f "$CONF" ]; then
 	# shellcheck disable=SC2046 # owner and mode as $1 and $2
 	set -- $(stat -L -c '%u %a' "$CONF")
-	[ "${1:-}" = 0 ] || die "$CONF is not owned by root: chown root:root $CONF and check its content"
+	if [ -n "$ROOT" ]; then
+		[ "${1:-}" = 0 ] || die "$CONF is not owned by root: chown root:root $CONF and check its content"
+	else
+		[ "${1:-}" = "$(id -u)" ] || die "$CONF is not owned by you ($(id -un)): check its owner and content"
+	fi
 	case ${2:-} in *[2367]? | *[2367]) die "group or others may write $CONF: chmod 600 $CONF and check its content" ;; esac
 	case ${2:-} in *[1-7]? | *[1-7]) chmod 600 "$CONF" && echo "run.sh: $CONF was readable by group or others, set to mode 600" >&2 ;; esac
 	conf=--config
@@ -628,6 +691,9 @@ mkdir -p "$H/images" "$W/host-tmp" "$W/images" "$W/keep" "$W/tmp" || exit 1
 if [ "$MODE" = docker ]; then
 	SUSER=65534 SUID=65534 SGID=65534
 	docker rm -f "$CONTAINER-host" "$CONTAINER-images" "$CONTAINER-report" >/dev/null 2>&1
+elif [ -z "$ROOT" ]; then
+	# without root every step runs as the user who started run.sh
+	SUSER=$(id -un) SUID=$(id -u) SGID=$(id -g)
 else
 	SUSER=vulnpocalypse
 	id "$SUSER" >/dev/null 2>&1 || SUSER=nobody
@@ -635,10 +701,21 @@ else
 	chgrp "$SGID" "$STATE" "$W" && chmod 710 "$STATE" "$W"
 fi
 chgrp "$SGID" "$W/images" "$W/keep" "$W/tmp" && chmod 750 "$W/images" && chmod 770 "$W/keep" "$W/tmp"
+[ -n "$ROOT" ] || [ "$MODE" = docker ] || [ -x "$LIB/vulnpocalypse-collector" ] ||
+	die "the collector is not installed for this user: sh install.sh --user, or run it with sudo"
 
 # --- what the collector cannot read from files, into $H (root only)
 # shellcheck disable=SC2317 # called by step
 read_host() {
+	# without root: only the commands that an ordinary user may run. sshd -T
+	# reads the host keys, nft and iptables-save need CAP_NET_ADMIN, and the
+	# maps of the processes of other users are closed; the checks that use
+	# them report unknown. Partial maps would rank packages as not running.
+	if [ -z "$ROOT" ]; then
+		has ss && ss -Hltunpe >"$H/ss.txt" 2>/dev/null # names of own processes only
+		read_updates
+		return 0
+	fi
 	# effective sshd settings, after Include files and defaults; RHEL 8 starts
 	# sshd with its crypto policy as options (CRYPTO_POLICY), so they are added
 	# here as the service adds them (read with sed, not run as shell code)
@@ -672,7 +749,11 @@ read_host() {
 			awk -F '\t' 'NR == FNR { want[$0]; next } $3 in want || (int($1 / 2048) % 2 && $2 == "root") { print $3 "\t" $4 }' "$H/rpm-paths.txt" - >"$H/rpm-owners.txt"
 		rm -f "$H/rpm-paths.txt"
 	fi
-	# upgradable packages from the local package lists: no download, no lock
+	read_updates
+	return 0
+}
+# upgradable packages from the local package lists: no download, no lock
+read_updates() {
 	if has apt-get; then
 		apt-get -s -o Debug::NoLocking=1 dist-upgrade >"$H/apt-upgrade.txt" 2>/dev/null
 	elif has dnf; then
@@ -683,7 +764,6 @@ read_host() {
 	fi
 	# the reboot flag of Debian and Ubuntu (the container does not mount /run)
 	cp /run/reboot-required /run/reboot-required.pkgs "$H/" 2>/dev/null
-	return 0
 }
 step "Reading the settings of the host" "Settings of the host" read_host
 
@@ -767,6 +847,14 @@ fi
 # as_user CMD...: steps 2 and 3 of binary mode, as $SUSER, with at most 4 GB
 # of address space and 1 hour of CPU time (the collector stops itself at --time-limit)
 as_user() {
+	if [ -z "$ROOT" ]; then
+		(
+			TMPDIR=$W/tmp HOME=$W/tmp
+			export TMPDIR HOME
+			exec nice -n 10 "$@"
+		)
+		return
+	fi
 	(
 		# shellcheck disable=SC3045 # dash, bash and busybox sh have -v and -t
 		ulimit -v 4194304
@@ -785,6 +873,8 @@ as_user() {
 	)
 }
 
+noroot=""
+[ -n "$ROOT" ] || noroot=--without-root
 # what the spinner says while the collector steps run
 if [ "$cmd" = checks ]; then
 	label1="Running the checks" done1="Checks"
@@ -831,7 +921,7 @@ if [ "$MODE" = docker ]; then
 			--cpus 1 --memory 1g --cpu-shares 256 --pids-limit 200 \
 			--read-only --tmpfs /tmp:size=1g --cap-drop ALL --cap-add DAC_READ_SEARCH \
 			--security-opt no-new-privileges -e VULNPOCALYPSE_COLOR \
-			$m "$IMAGE" $step1 $explain $conf --mode docker --root /host --input /input --time-limit 30m >"$W/host.json"
+			$m "$IMAGE" $step1 $explain $noroot $conf --mode docker --root /host --input /input --time-limit 30m >"$W/host.json"
 	}
 	step "$label1" "$done1" host_step || die "the host step failed"
 	[ "$cmd" = checks ] && { cat "$W/host.json"; exit 0; }
@@ -872,7 +962,7 @@ else
 	# shellcheck disable=SC2317 # called by step
 	host_step() {
 		# shellcheck disable=SC2086
-		TMPDIR=$W/host-tmp nice -n 10 "$LIB/vulnpocalypse-collector" $step1 $explain $conf --mode binary --root / --input "$H" \
+		TMPDIR=$W/host-tmp nice -n 10 "$LIB/vulnpocalypse-collector" $step1 $explain $noroot $conf --mode binary --root / --input "$H" \
 			--trivy "$LIB/trivy" --time-limit 30m >"$W/host.json"
 	}
 	step "$label1" "$done1" host_step || die "the host step failed"
@@ -952,7 +1042,7 @@ if [ -n "$UPDATE" ]; then
 else
 	say ""
 	say "Files: $CONF_DIR/collector.conf, $CONF_DIR/server-id, $LIB/, $STATE/"
-	hint "To inspect the report locally: " "sudo $LIB/run.sh scan --dry-run"
+	hint "To inspect the report locally: " "$SUDO$LIB/run.sh scan --dry-run"
 fi
 
 send=1 failed="" confirm=""
@@ -974,7 +1064,20 @@ if [ -n "$send" ]; then
 	run "$LIB/run.sh" send $confirm || failed=1
 fi
 
-if [ -d /run/systemd/system ]; then
+if [ -n "$USER_MODE" ]; then
+	if has crontab; then
+		say "+ add a line to your crontab"
+		{
+			crontab -l 2>/dev/null || true
+			# cron does not set XDG_CONFIG_HOME and XDG_STATE_HOME: the paths go with the line
+			say "$minute $hour * * * VULNPOCALYPSE_CONF=$CONF_DIR/collector.conf VULNPOCALYPSE_STATE=$STATE $LIB/run.sh send >/dev/null 2>&1 # vulnpocalypse-collector"
+		} | crontab -
+		when="cron (crontab -l)"
+	else
+		when=""
+		say "crontab is missing: run $LIB/run.sh send once a day yourself."
+	fi
+elif [ -d /run/systemd/system ]; then
 	# the limits apply to run.sh and, in binary mode, to the collector steps
 	write "$UNIT.service" 644 <<EOF
 [Unit]
@@ -1035,7 +1138,7 @@ if [ -n "$UPDATE" ]; then
 	elif [ -n "$failed" ]; then
 		say ""
 		bold "The collector is updated to $VERSION, but the report was not sent; the lines above say why."
-		hint "To try again: " "sudo $LIB/run.sh send"
+		hint "To try again: " "$SUDO$LIB/run.sh send"
 		exit 1
 	else
 		ok "Updated to $VERSION; the dashboard shows the new version."
@@ -1044,13 +1147,13 @@ if [ -n "$UPDATE" ]; then
 fi
 
 if [ -z "$send" ]; then
-	hint "Not sent now. The first report goes out with ${when:-your daily run} at $at. To send it now: " "sudo $LIB/run.sh send"
+	hint "Not sent now. The first report goes out with ${when:-your daily run} at $at. To send it now: " "$SUDO$LIB/run.sh send"
 elif [ -n "$failed" ]; then
 	say ""
 	bold "The first report was not sent; the lines above say why."
 	say "The collector is installed${when:+, and $when sends the next report at $at}."
-	hint "To try again: " "sudo $LIB/run.sh send"
-	hint "To remove the collector: " "sudo sh install.sh --uninstall"
+	hint "To try again: " "$SUDO$LIB/run.sh send"
+	hint "To remove the collector: " "${SUDO}sh install.sh --uninstall${USER_MODE:+ --user}"
 	exit 1
 fi
-hint "To remove the collector: " "sudo sh install.sh --uninstall"
+hint "To remove the collector: " "${SUDO}sh install.sh --uninstall${USER_MODE:+ --user}"

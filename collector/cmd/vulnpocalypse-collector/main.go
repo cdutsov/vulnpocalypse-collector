@@ -73,6 +73,7 @@ Flags:
   --url URL        the service (login)
   --name NAME      the name of the server for the sign-in page (login)
   --time-limit D   stop after this time (for example 30m); 0 for none
+  --without-root   run.sh ran without root (the report says so)
 `
 
 func main() {
@@ -112,6 +113,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	fs.StringVar(&o.mode, "mode", "", "")
 	fs.DurationVar(&o.timeLimit, "time-limit", 0, "")
 	fs.BoolVar(&o.noSBOM, "no-sbom", false, "") // tests: skip Trivy
+	fs.BoolVar(&o.withoutRoot, "without-root", false, "")
 	var schemaFile string
 	fs.StringVar(&schemaFile, "schema", "", "") // validate
 	if err := fs.Parse(rest); err != nil {
@@ -424,6 +426,9 @@ func printSummary(t *tty, res *result, size, gzSize int, took time.Duration) {
 	t.paint(sgrDim, ", %s mode", r.Collector.Mode)
 	if r.Collector.TrivyVersion != "" {
 		t.paint(sgrDim, ", Trivy %s", r.Collector.TrivyVersion)
+	}
+	if r.Collector.WithoutRoot {
+		t.paint(sgrDim, ", without root")
 	}
 	t.printf("\n")
 	t.label("Server")

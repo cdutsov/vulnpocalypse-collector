@@ -174,3 +174,59 @@ func TestLimit(t *testing.T) {
 		t.Errorf("checks %d sboms %d errors %v", len(res.rep.Checks), len(res.rep.SBOMs), res.rep.Errors)
 	}
 }
+
+// TestWithoutRoot: run.sh without root passes --without-root; the report and
+// the summary say so, and the payload stays valid. Without the flag a run as
+// root (the Docker host step) is not marked.
+func TestWithoutRoot(t *testing.T) {
+	root, in := fixture(t)
+	schema, err := os.ReadFile("../../../schema/report-v1.schema.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		args []string
+		want bool
+	}{
+		{[]string{"--mode", "docker", "--without-root"}, true},
+		{[]string{"--mode", "docker"}, false},
+	} {
+		out := filepath.Join(t.TempDir(), "payload.json")
+		var stdout, stderr bytes.Buffer
+		args := append([]string{"scan", "--dry-run", "--no-sbom", "--root", root.Dir, "--input", in.Dir, "--output", out}, c.args...)
+		if code := run(args, &stdout, &stderr); code != 0 {
+			t.Fatalf("%v: exit %d: %s", c.args, code, stderr.String())
+		}
+		payload, _ := os.ReadFile(out)
+		if errs, err := report.Validate(schema, payload); err != nil || len(errs) > 0 {
+			t.Fatalf("%v: payload not valid: %v %v", c.args, err, errs)
+		}
+		var r report.Report
+		json.Unmarshal(payload, &r)
+		if r.Collector.WithoutRoot != c.want || strings.Contains(stdout.String(), ", without root") != c.want {
+			t.Errorf("%v: without_root %v, summary:\n%s", c.args, r.Collector.WithoutRoot, stdout.String())
+		}
+	}
+}
+
+// TestServerIDNextToConfig: install.sh --user keeps server-id next to
+// collector.conf in the home directory; the collector reads it there.
+func TestServerIDNextToConfig(t *testing.T) {
+	root, in := fixture(t)
+	dir := t.TempDir()
+	conf := filepath.Join(dir, "collector.conf")
+	os.WriteFile(conf, []byte("KEY=vp_test_0123456789\nURL=https://vulnpocalypse.invalid\nNAME=home-1\nMODE=binary\n"), 0o600)
+	const id = "0f8e2a4c-1b3d-4e5f-8a9b-0c1d2e3f4a5b"
+	os.WriteFile(filepath.Join(dir, "server-id"), []byte(id+"\n"), 0o644)
+	out := filepath.Join(t.TempDir(), "payload.json")
+	var stdout, stderr bytes.Buffer
+	if code := run([]string{"scan", "--dry-run", "--no-sbom", "--root", root.Dir, "--input", in.Dir, "--config", conf, "--output", out}, &stdout, &stderr); code != 0 {
+		t.Fatalf("exit %d: %s", code, stderr.String())
+	}
+	var r report.Report
+	b, _ := os.ReadFile(out)
+	json.Unmarshal(b, &r)
+	if r.Server.ID != id || r.Server.Name != "home-1" {
+		t.Errorf("server %+v", r.Server)
+	}
+}

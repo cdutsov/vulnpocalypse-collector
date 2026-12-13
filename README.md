@@ -18,13 +18,14 @@ The collector does not open a port and does not take commands from the service.
 - `schema/`: the report format (JSON Schema), the catalog of the checks and examples of the answers of the upload
   API.
 
-The [0.6.1 release](https://github.com/cdutsov/vulnpocalypse-collector/releases/tag/v0.6.1) includes the installer,
-checksums and Linux binaries for amd64 and arm64. The Docker image is `ghcr.io/cdutsov/vulnpocalypse/collector:0.6.1`.
+The [0.6.2 release](https://github.com/cdutsov/vulnpocalypse-collector/releases/tag/v0.6.2) includes the installer,
+checksums and Linux binaries for amd64 and arm64. The Docker image is `ghcr.io/cdutsov/vulnpocalypse/collector:0.6.2`.
 
 ## Install
 
 Follow https://vulnpocalypse.ch/install: download `install.sh`, read it and run it. On a terminal it signs in with
 a link and a code. A collector before 0.6.0 cannot send reports: update it with `sudo sh install.sh --update`.
+Without root, `sh install.sh --user` installs for your user; the checks that need root then report unknown.
 
 ## Build and test
 

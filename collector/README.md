@@ -95,6 +95,32 @@ such an install too.
 | `/etc/systemd/system/vulnpocalypse-collector.service`, `.timer` | once a day at a random time between 01:00 and 05:59, `Persistent=true` |
 | `/etc/cron.d/vulnpocalypse-collector` or a line in `/etc/crontabs/root` | instead of the timer when systemd does not run |
 
+## Install without root
+
+```sh
+curl -fsSLO https://vulnpocalypse.ch/install.sh
+less install.sh
+sh install.sh --user
+```
+
+`--user` installs for the user who runs it, in binary mode: the collector and Trivy in
+`~/.local/share/vulnpocalypse`, `collector.conf` and `server-id` in `~/.config/vulnpocalypse`, the state in
+`~/.local/state/vulnpocalypse`, and a line in the crontab of the user (the paths go with the line, as cron does
+not set `XDG_CONFIG_HOME`). The options of the install above work the same; `--mode docker` is refused.
+`sh install.sh --update --user` and `sh install.sh --uninstall --user` update and remove such an install.
+
+Without root, `run.sh` does not run `sshd -T`, `nft`, `iptables-save` or the reader of `/proc/<pid>/maps`, and
+every step runs as that user. The collector cannot read `/etc/shadow` or the sudoers files. The SSH checks
+read the configuration files instead of `sshd -T`. `host.restart_needed`, `users.empty_password`,
+`users.sudo_nopasswd` and `net.firewall` (unless ufw or firewalld is on) report `unknown`. The report has no `runtime` part, so
+the findings are not ranked by the programs that run. The Docker checks and images work when the user may use
+Docker (the group `docker`). The report says `"without_root": true` in `collector`, and the dashboard shows a
+note on the server page. The waiting updates (`apt-get -s`, `dnf -C`, `apk version`) and the reboot flag work
+without root.
+
+A root install and an install with `--user` have their own server ids. `run.sh` refuses a `collector.conf`
+that is not owned by the user who runs it.
+
 ## Update
 
 ```sh
@@ -192,6 +218,9 @@ Archives without that file are not listed. Archives of the host below `/usr` com
 covered by the OS package list. The reader has limits, because images come from third parties: archives
 over 256 MB, nested archives over 64 MB, more than 200,000 entries, zip files whose entries share data
 (zip bombs), more than 5,000 archives or 2 GB read per place are skipped, and `errors` says how many and why.
+
+Trivy starts in `/`. Trivy 0.76.2 applies the relative `--skip-dirs` of a scan of `/` only when it starts
+there: from another directory it read all of `/` and stopped at the first Java archive outside `/usr`.
 
 When Trivy does not work, `docker info` fails or the image step does not finish, the places are sent with
 `error` set and without packages, so the service keeps their earlier findings. With Docker down, the
@@ -371,6 +400,7 @@ collector/test/sbom-equivalence.sh           # minimised and full SBOM give the 
 collector/test/install-matrix.sh             # install.sh, the three steps and --uninstall in Debian, Ubuntu, Rocky 9, Rocky 8 and Alpine
 collector/test/manual-matrix.sh              # the commands of /install/manual in Debian, Ubuntu, Rocky 9 and Alpine
 collector/test/units-verify.sh               # systemd-analyze verify of the units install.sh writes
+collector/test/user-install.sh BIN TRIVY     # install.sh --user, a dry run, --update and --uninstall as an ordinary user (Alpine)
 ```
 
 ## Licence

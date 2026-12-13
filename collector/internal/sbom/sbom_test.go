@@ -209,3 +209,22 @@ func TestKernelSource(t *testing.T) {
 		}
 	}
 }
+
+// TestTrivyStartsInRoot: Trivy 0.76.2 applies the relative --skip-dirs of a
+// rootfs scan of / only when it starts in /. From /root it scanned all of /
+// and stopped at a Java archive; as an ordinary user it could not start in a
+// directory closed to that user.
+func TestTrivyStartsInRoot(t *testing.T) {
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "trivy")
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\necho \"Version: $(pwd)\"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	wd, _ := os.Getwd()
+	defer os.Chdir(wd)
+	os.Chdir(dir)
+	v, err := Trivy{Bin: bin}.Version()
+	if err != nil || v != "/" {
+		t.Errorf("Trivy started in %q (%v), want /", v, err)
+	}
+}
